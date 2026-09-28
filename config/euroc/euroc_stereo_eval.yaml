@@ -68,6 +68,20 @@ save_image: 0
 visualize_imu_forward: 0
 visualize_camera_size: 0.4
 
+# Lightweight frontend defaults are disabled here to preserve the full-stereo baseline.
+feature_grid_enable: 0
+feature_grid_rows: 6
+feature_grid_cols: 8
+feature_border_margin: 10
+feature_klt_error_max: 30.0
+feature_quality_pruning: 0
+feature_reprojection_error_max: 3.0
+feature_bad_streak_limit: 2
+feature_min_backend_count: 30
+stereo_match_policy: "all"
+imu_guided_klt: 0
+imu_prediction_max_dt: 0.1
+
 stereo_track: 1
 stereo_fb_threshold: 0.5
 stereo_epipolar_threshold: 1.0

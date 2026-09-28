@@ -170,6 +170,15 @@ def evaluate_run(dataset, group, run_dir, is_stereo=None):
     metrics.update(describe("end_to_end_latency_ms", end_to_end))
     metrics.update(describe("keyframe_backend_lag_ms", keyframe_lag))
     metrics.update(describe("imu_span_s", [row["imu_span_s"] for row in backend_rows]))
+    for column in ("stereo_candidates", "grid_occupied_cells", "quality_rejected",
+                   "imu_prediction_used"):
+        if feature_rows and column in feature_rows[0]:
+            metrics.update(describe(column, [row[column] for row in feature_rows]))
+    if feature_rows and "full_stereo_refresh" in feature_rows[0]:
+        metrics["full_stereo_refreshes"] = sum(
+            row["full_stereo_refresh"] == "1" for row in feature_rows)
+    if backend_rows and "quality_pruned" in backend_rows[0]:
+        metrics["quality_pruned_total"] = sum(int(row["quality_pruned"]) for row in backend_rows)
     metrics.update(resource_metrics(run_dir / "resources.csv"))
     # VINS intentionally publishes only after initialization; MH_03 normally
     # covers about 97.37% even when every post-init state is present.

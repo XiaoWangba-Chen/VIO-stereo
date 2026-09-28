@@ -314,6 +314,8 @@ def main():
                         help="compare stereo baseline and disparity-weighted groups")
     parser.add_argument("--stereo-nec-ablation", action="store_true",
                         help="compare stereo initialization with NEC disabled and enabled")
+    parser.add_argument("--stereo-lite-ablation", action="store_true",
+                        help="compare full-stereo frontend with the lightweight frontend")
     parser.add_argument("--skip-evaluation", action="store_true",
                         help="collect runs without plotting (evaluate later on another host)")
     parser.add_argument("--validate-only", action="store_true")
@@ -330,7 +332,9 @@ def main():
         return
     if args.runs <= 0 or args.max_attempts_per_mode < args.runs:
         raise SystemExit("--runs must be positive and max attempts must be at least runs")
-    if args.stereo_geometry_ablation and args.stereo_nec_ablation:
+    selected_ablations = sum((args.stereo_geometry_ablation, args.stereo_nec_ablation,
+                              args.stereo_lite_ablation))
+    if selected_ablations > 1:
         raise SystemExit("select only one stereo ablation")
     output.mkdir(parents=True, exist_ok=True)
     snapshot_metadata(repo, dataset, output)
@@ -350,6 +354,16 @@ def main():
         group_overrides = {
             "baseline": {"stereo_use_nec_bias": "0"},
             "nec": {"stereo_use_nec_bias": "1"},
+        }
+    elif args.stereo_lite_ablation:
+        groups = ("baseline", "lite")
+        desired_order = ablation_order(args.runs, "lite")
+        group_modes = {group: "stereo" for group in groups}
+        group_overrides = {
+            "baseline": {"feature_grid_enable": "0", "feature_quality_pruning": "0",
+                         "stereo_match_policy": '"all"', "imu_guided_klt": "0"},
+            "lite": {"feature_grid_enable": "1", "feature_quality_pruning": "1",
+                     "stereo_match_policy": '"on_demand"', "imu_guided_klt": "1"},
         }
     else:
         groups = tuple(dict.fromkeys(args.modes))
@@ -383,12 +397,13 @@ def main():
     make_tree_user_writable(output)
     if args.skip_evaluation:
         print("run collection complete; skipping evaluation")
-    elif args.stereo_geometry_ablation or args.stereo_nec_ablation or set(groups) == {"mono", "stereo"}:
+    elif (args.stereo_geometry_ablation or args.stereo_nec_ablation or
+          args.stereo_lite_ablation or set(groups) == {"mono", "stereo"}):
         evaluator = repo / "tools/evaluate_euroc_benchmark.py"
         command = [sys.executable, str(evaluator), "--repo", str(repo),
                    "--dataset", str(dataset), "--output", str(output),
                    "--groups", *groups]
-        if args.stereo_geometry_ablation or args.stereo_nec_ablation:
+        if args.stereo_geometry_ablation or args.stereo_nec_ablation or args.stereo_lite_ablation:
             command.append("--all-stereo")
         subprocess.run(command, check=True)
     else:

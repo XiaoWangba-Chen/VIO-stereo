@@ -95,6 +95,7 @@ source devel/setup.bash
 
 - `config/euroc/euroc_mono_eval.yaml`
 - `config/euroc/euroc_stereo_eval.yaml`
+- `config/euroc/euroc_stereo_lite_eval.yaml`（按需右目、Grid 和 IMU 引导前端）
 
 双目配置使用已经校正的 EuRoC 相机模型：
 
@@ -172,6 +173,11 @@ roslaunch vins_estimator vins_rviz.launch
 | `stereo_nec_min_parallax_px` | NEC 帧对最小中位视差，单位为像素（默认 `1.0`） |
 | `stereo_nec_max_bias_norm` | NEC bias 搜索与验收上限，单位为 rad/s（默认 `0.5`） |
 | `stereo_nec_max_iterations` | NEC Ceres 最大迭代次数（默认 `10`） |
+| `feature_grid_enable` | 启用 6×8 Grid 均匀化与前端质量排序 |
+| `feature_quality_pruning` | 启用带连续异常滞回和最小特征数保护的后端淘汰 |
+| `stereo_match_policy` | `all` 为原全量匹配，`on_demand` 为新特征/预测关键帧匹配 |
+| `imu_guided_klt` | 使用相邻图像间陀螺仪旋转作为左目 KLT 初值 |
+| `imu_prediction_max_dt` | 允许使用 IMU 预测的最大图像间隔，默认 `0.1 s` |
 | `imu_noise_mode` | `discrete_std` 或 `continuous_density` |
 
 推荐完整双目模式：
@@ -205,6 +211,10 @@ stereo_use_nec_bias: 1
 
 这些选项具有依赖关系。例如，度量初始化依赖双目深度初始化，而深度初始化和右目因子都要求启用双目跟踪。程序启动时会检查不合法的组合并直接报错。
 
+轻量化配置中的三类改动均可独立关闭。`on_demand` 模式在普通帧只为首次发布的
+特征匹配右目，在前端按与后端一致的跟踪数/视差条件预测为关键帧时刷新全部已发布
+特征。IMU 数据不完整、时间异常或预测投影无效时会自动退回普通 KLT。
+
 ## 自动化基准测试
 
 确认 ROS 1 环境、工作空间和数据完整：
@@ -231,6 +241,16 @@ python3 tools/run_euroc_benchmark.py \
   --output outputs/euroc_eval/MH_03_geometry_weighted \
   --runs 5 --max-attempts-per-mode 8 \
   --stereo-geometry-ablation
+```
+
+轻量化前端与原全量双目前端的交错消融可使用：
+
+```bash
+python3 tools/run_euroc_benchmark.py \
+  --dataset datasets/MH_03_medium \
+  --output outputs/euroc_eval/MH_03_stereo_lite \
+  --runs 5 --max-attempts-per-mode 8 \
+  --stereo-lite-ablation
 ```
 
 两组都启用双目跟踪、双目深度/度量初始化和右目重投影因子，并强制关闭
