@@ -24,6 +24,8 @@ struct CameraObservation
     Vector3d point = Vector3d::Zero();
     Vector2d uv = Vector2d::Zero();
     Vector2d velocity = Vector2d::Zero();
+    int track_age = 0;
+    double tracking_error = 0.0;
 };
 
 struct FeatureFrameObservation
@@ -58,6 +60,8 @@ class FeaturePerFrame
         is_used = false;
         parallax = 0.0;
         dep_gradient = 0.0;
+        track_age = observation.left.track_age;
+        tracking_error = observation.left.tracking_error;
     }
 
     void removeRightObservation()
@@ -85,6 +89,8 @@ class FeaturePerFrame
     MatrixXd A;
     VectorXd b;
     double dep_gradient;
+    int track_age;
+    double tracking_error;
 };
 
 class FeaturePerId
@@ -100,13 +106,16 @@ class FeaturePerId
     double estimated_depth;
     int solve_flag; // 0 haven't solve yet; 1 solve succ; 2 solve fail;
     bool stereo_depth_initialized;
+    int quality_bad_streak;
+    double last_median_reprojection_error;
 
     Vector3d gt_p;
 
     FeaturePerId(int _feature_id, int _start_frame)
         : feature_id(_feature_id), start_frame(_start_frame),
           used_num(0), is_outlier(false), is_margin(false), estimated_depth(-1.0),
-          solve_flag(0), stereo_depth_initialized(false)
+          solve_flag(0), stereo_depth_initialized(false), quality_bad_streak(0),
+          last_median_reprojection_error(0.0)
     {
     }
 
@@ -152,6 +161,7 @@ class FeatureManager
     void removeBack();
     void removeFront(int frame_count);
     void removeOutlier();
+    int pruneLowQuality();
     list<FeaturePerId> feature;
     int last_track_num;
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <ros/ros.h>
 #include <opencv2/highgui/highgui.hpp>
+#include <eigen3/Eigen/Dense>
 
 extern int ROW;
 extern int COL;
@@ -32,5 +33,19 @@ extern bool PUB_THIS_FRAME;
 extern int STEREO_USE_DEPTH_INIT;
 extern int STEREO_USE_METRIC_INIT;
 extern int STEREO_USE_RIGHT_FACTORS;
+extern int FEATURE_GRID_ENABLE;
+extern int FEATURE_GRID_ROWS;
+extern int FEATURE_GRID_COLS;
+extern int FEATURE_BORDER_MARGIN;
+extern double FEATURE_KLT_ERROR_MAX;
+extern int FEATURE_QUALITY_PRUNING;
+extern double FEATURE_REPROJECTION_ERROR_MAX;
+extern int FEATURE_BAD_STREAK_LIMIT;
+extern int FEATURE_MIN_BACKEND_COUNT;
+extern std::string STEREO_MATCH_POLICY;
+extern int IMU_GUIDED_KLT;
+extern double IMU_PREDICTION_MAX_DT;
+extern double KEYFRAME_PARALLAX_PX;
+extern Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION;
 
 void readParameters(ros::NodeHandle &n);

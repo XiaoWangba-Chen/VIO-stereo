@@ -88,7 +88,8 @@ class StereoMatcher
                                    const std::vector<cv::Point2f> &left_pixels,
                                    const std::vector<cv::Point2f> &left_normalized,
                                    const std::vector<int> &feature_ids,
-                                   double timestamp);
+                                   double timestamp,
+                                   const std::vector<int> &active_feature_ids = std::vector<int>());
 
     void reset();
 
@@ -105,6 +106,7 @@ class StereoMatcher
     StereoMatcherOptions options_;
     std::map<int, StereoPixelHistory> previous_pixel_history_;
     std::map<int, cv::Point2f> previous_right_normalized_;
+    std::map<int, double> previous_right_timestamps_;
     float previous_median_disparity_ = std::numeric_limits<float>::quiet_NaN();
     double previous_timestamp_ = -1.0;
     StereoMatchStats stats_;

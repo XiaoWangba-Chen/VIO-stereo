@@ -28,6 +28,15 @@ void reduceVector(vector<int> &v, vector<uchar> status)
     v.resize(j);
 }
 
+void reduceVector(vector<float> &v, vector<uchar> status)
+{
+    int j = 0;
+    for (int i = 0; i < int(v.size()); i++)
+        if (status[i])
+            v[j++] = v[i];
+    v.resize(j);
+}
+
 
 FeatureTracker::FeatureTracker()
 {
@@ -41,31 +50,57 @@ void FeatureTracker::setMask()
         mask = cv::Mat(ROW, COL, CV_8UC1, cv::Scalar(255));
     
 
-    // prefer to keep features that are tracked for long time
-    vector<pair<int, pair<cv::Point2f, int>>> cnt_pts_id;
-
+    cv::Mat response;
+    if (FEATURE_GRID_ENABLE)
+        cv::cornerMinEigenVal(forw_img, response, 3);
+    vector<GridFeatureCandidate> candidates;
+    candidates.reserve(forw_pts.size());
+    quality_rejected_count = 0;
     for (unsigned int i = 0; i < forw_pts.size(); i++)
-        cnt_pts_id.push_back(make_pair(track_cnt[i], make_pair(forw_pts[i], ids[i])));
-
-    sort(cnt_pts_id.begin(), cnt_pts_id.end(), [](const pair<int, pair<cv::Point2f, int>> &a, const pair<int, pair<cv::Point2f, int>> &b)
-         {
-            return a.first > b.first;
-         });
+    {
+        const cv::Point2f &point = forw_pts[i];
+        const float border = std::min(std::min(point.x, point.y),
+                                      std::min(COL - 1.0f - point.x, ROW - 1.0f - point.y));
+        if (FEATURE_GRID_ENABLE &&
+            (border < FEATURE_BORDER_MARGIN || track_errors[i] > FEATURE_KLT_ERROR_MAX))
+        {
+            quality_rejected_count++;
+            continue;
+        }
+        const int x = std::max(0, std::min(COL - 1, cvRound(point.x)));
+        const int y = std::max(0, std::min(ROW - 1, cvRound(point.y)));
+        const float corner = FEATURE_GRID_ENABLE ? response.at<float>(y, x) : 0.0f;
+        candidates.push_back(GridFeatureCandidate{point, ids[i], track_cnt[i], track_errors[i],
+                                                   corner, border});
+    }
+    candidates = selectGridFeatures(candidates, mask, COL, ROW, FEATURE_GRID_ROWS,
+                                    FEATURE_GRID_COLS, MAX_CNT, MIN_DIST,
+                                    FEATURE_GRID_ENABLE != 0);
 
     forw_pts.clear();
     ids.clear();
     track_cnt.clear();
+    track_errors.clear();
+    corner_scores.clear();
 
-    for (auto &it : cnt_pts_id)
+    vector<int> cell_counts(FEATURE_GRID_ROWS * FEATURE_GRID_COLS, 0);
+
+    for (const GridFeatureCandidate &candidate : candidates)
     {
-        if (mask.at<uchar>(it.second.first) == 255)
-        {
-            forw_pts.push_back(it.second.first);
-            ids.push_back(it.second.second);
-            track_cnt.push_back(it.first);
-            cv::circle(mask, it.second.first, MIN_DIST, 0, -1);
-        }
+        const int col = std::min(FEATURE_GRID_COLS - 1,
+                                 std::max(0, int(candidate.point.x * FEATURE_GRID_COLS / COL)));
+        const int row = std::min(FEATURE_GRID_ROWS - 1,
+                                 std::max(0, int(candidate.point.y * FEATURE_GRID_ROWS / ROW)));
+        const int cell = row * FEATURE_GRID_COLS + col;
+        forw_pts.push_back(candidate.point);
+        ids.push_back(candidate.id);
+        track_cnt.push_back(candidate.age);
+        track_errors.push_back(candidate.error);
+        corner_scores.push_back(candidate.corner);
+        cell_counts[cell]++;
     }
+    grid_occupied_cells = std::count_if(cell_counts.begin(), cell_counts.end(),
+                                        [](int count) { return count > 0; });
 }
 
 void FeatureTracker::addPoints()
@@ -75,10 +110,54 @@ void FeatureTracker::addPoints()
         forw_pts.push_back(p);
         ids.push_back(-1);
         track_cnt.push_back(1);
+        track_errors.push_back(0.0f);
+        corner_scores.push_back(0.0f);
     }
 }
 
-void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
+void FeatureTracker::detectGridPoints()
+{
+    n_pts.clear();
+    int remaining = MAX_CNT - static_cast<int>(forw_pts.size());
+    if (remaining <= 0)
+        return;
+    const int cell_quota = (MAX_CNT + FEATURE_GRID_ROWS * FEATURE_GRID_COLS - 1) /
+                           (FEATURE_GRID_ROWS * FEATURE_GRID_COLS);
+    vector<int> counts(FEATURE_GRID_ROWS * FEATURE_GRID_COLS, 0);
+    for (const cv::Point2f &point : forw_pts)
+    {
+        const int col = std::min(FEATURE_GRID_COLS - 1, int(point.x * FEATURE_GRID_COLS / COL));
+        const int row = std::min(FEATURE_GRID_ROWS - 1, int(point.y * FEATURE_GRID_ROWS / ROW));
+        counts[row * FEATURE_GRID_COLS + col]++;
+    }
+    for (int row = 0; row < FEATURE_GRID_ROWS && remaining > 0; ++row)
+    {
+        const int y0 = row * ROW / FEATURE_GRID_ROWS;
+        const int y1 = (row + 1) * ROW / FEATURE_GRID_ROWS;
+        for (int col = 0; col < FEATURE_GRID_COLS && remaining > 0; ++col)
+        {
+            const int cell = row * FEATURE_GRID_COLS + col;
+            const int wanted = std::min(remaining, std::max(0, cell_quota - counts[cell]));
+            if (wanted == 0)
+                continue;
+            const int x0 = col * COL / FEATURE_GRID_COLS;
+            const int x1 = (col + 1) * COL / FEATURE_GRID_COLS;
+            const cv::Rect roi(x0, y0, x1 - x0, y1 - y0);
+            vector<cv::Point2f> local;
+            cv::goodFeaturesToTrack(forw_img(roi), local, wanted, 0.01, MIN_DIST, mask(roi));
+            for (cv::Point2f point : local)
+            {
+                point += cv::Point2f(float(x0), float(y0));
+                n_pts.push_back(point);
+                cv::circle(mask, point, MIN_DIST, 0, -1);
+                remaining--;
+            }
+        }
+    }
+}
+
+void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
+                               const Eigen::Matrix3d *rotation_prediction)
 {
     cv::Mat img;
     TicToc t_r;
@@ -110,7 +189,29 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
         TicToc t_o;
         vector<uchar> status;
         vector<float> err;
-        cv::calcOpticalFlowPyrLK(cur_img, forw_img, cur_pts, forw_pts, status, err, cv::Size(21, 21), 3);
+        int flags = 0;
+        if (rotation_prediction)
+        {
+            forw_pts.resize(cur_pts.size());
+            for (std::size_t i = 0; i < cur_pts.size(); ++i)
+            {
+                Eigen::Vector3d ray;
+                m_camera->liftProjective(Eigen::Vector2d(cur_pts[i].x, cur_pts[i].y), ray);
+                Eigen::Vector2d pixel;
+                m_camera->spaceToPlane((*rotation_prediction) * ray, pixel);
+                if (pixel.array().isFinite().all() && pixel.x() >= 0.0 && pixel.x() < COL &&
+                    pixel.y() >= 0.0 && pixel.y() < ROW)
+                    forw_pts[i] = cv::Point2f(pixel.x(), pixel.y());
+                else
+                    forw_pts[i] = cur_pts[i];
+            }
+            flags = cv::OPTFLOW_USE_INITIAL_FLOW;
+        }
+        cv::calcOpticalFlowPyrLK(cur_img, forw_img, cur_pts, forw_pts, status, err,
+                                 cv::Size(21, 21), 3,
+                                 cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS,
+                                                  30, 0.01), flags);
+        track_errors = err;
 
         for (int i = 0; i < int(forw_pts.size()); i++)
             if (status[i] && !inBorder(forw_pts[i]))
@@ -121,6 +222,9 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
         reduceVector(ids, status);
         reduceVector(cur_un_pts, status);
         reduceVector(track_cnt, status);
+        reduceVector(track_errors, status);
+        if (!corner_scores.empty())
+            reduceVector(corner_scores, status);
         ROS_DEBUG("temporal optical flow costs: %fms", t_o.toc());
     }
 
@@ -146,7 +250,10 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
                 cout << "mask type wrong " << endl;
             if (mask.size() != forw_img.size())
                 cout << "wrong size " << endl;
-            cv::goodFeaturesToTrack(forw_img, n_pts, MAX_CNT - forw_pts.size(), 0.01, MIN_DIST, mask);
+            if (FEATURE_GRID_ENABLE)
+                detectGridPoints();
+            else
+                cv::goodFeaturesToTrack(forw_img, n_pts, MAX_CNT - forw_pts.size(), 0.01, MIN_DIST, mask);
         }
         else
             n_pts.clear();
@@ -214,6 +321,9 @@ void FeatureTracker::rejectWithF()
         reduceVector(cur_un_pts, status);
         reduceVector(ids, status);
         reduceVector(track_cnt, status);
+        reduceVector(track_errors, status);
+        if (!corner_scores.empty())
+            reduceVector(corner_scores, status);
         ROS_DEBUG("FM ransac: %d -> %lu: %f", size_a, forw_pts.size(), 1.0 * forw_pts.size() / size_a);
         ROS_DEBUG("FM ransac costs: %fms", t_f.toc());
     }

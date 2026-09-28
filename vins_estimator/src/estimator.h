@@ -37,6 +37,7 @@ class Estimator
         bool marginalization_ran = false;
         bool keyframe = false;
         int window_states = 0;
+        int quality_pruned = 0;
     };
 
     Estimator();

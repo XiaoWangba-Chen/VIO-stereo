@@ -1,5 +1,6 @@
 #include <ros/ros.h>
 #include <sensor_msgs/Image.h>
+#include <sensor_msgs/Imu.h>
 #include <sensor_msgs/image_encodings.h>
 #include <sensor_msgs/PointCloud.h>
 #include <std_msgs/Bool.h>
@@ -18,8 +19,10 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <set>
 
 #include "feature_tracker.h"
+#include "frontend_policy.h"
 #include "stereo_matcher.h"
 
 #define SHOW_UNDISTORTION 0
@@ -49,6 +52,13 @@ ros::Time last_right_received;
 bool image_dimensions_checked = false;
 std::ofstream benchmark_trace;
 std::mutex benchmark_trace_mutex;
+std::mutex imu_mutex;
+
+std::deque<GyroSample> gyro_buffer;
+double last_tracker_image_time = -1.0;
+uint64_t imu_prediction_used = 0;
+uint64_t imu_prediction_fallback = 0;
+std::deque<std::map<int, cv::Point2f>> published_feature_history;
 
 int64_t monotonicNanoseconds()
 {
@@ -58,7 +68,9 @@ int64_t monotonicNanoseconds()
 
 void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end_ns,
                         double feature_ms, double stereo_ms, int64_t publish_ns,
-                        std::size_t stereo_queue_depth, bool estimator_published)
+                        std::size_t stereo_queue_depth, bool estimator_published,
+                        std::size_t stereo_candidates, bool full_stereo_refresh,
+                        int grid_occupied_cells, int quality_rejected, bool imu_used)
 {
     if (!benchmark_trace.is_open())
         return;
@@ -68,8 +80,39 @@ void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end
     if (stereo_ms >= 0.0)
         benchmark_trace << stereo_ms;
     benchmark_trace << ',' << publish_ns << ',' << stereo_queue_depth << ','
-                    << (estimator_published ? 1 : 0) << '\n';
+                    << (estimator_published ? 1 : 0) << ',' << stereo_candidates << ','
+                    << (full_stereo_refresh ? 1 : 0)
+                    << ',' << grid_occupied_cells << ',' << quality_rejected << ','
+                    << (imu_used ? 1 : 0) << '\n';
     benchmark_trace.flush();
+}
+
+bool rotationPrediction(double start, double end, Eigen::Matrix3d &camera_rotation)
+{
+    if (!IMU_GUIDED_KLT)
+        return false;
+    std::lock_guard<std::mutex> lock(imu_mutex);
+    return computeCameraRotationPrediction(gyro_buffer, start, end, IMU_PREDICTION_MAX_DT,
+                                           LEFT_CAMERA_TO_IMU_ROTATION, camera_rotation);
+}
+
+void imuCallback(const sensor_msgs::ImuConstPtr &message)
+{
+    const double timestamp = message->header.stamp.toSec();
+    const Eigen::Vector3d gyro(message->angular_velocity.x, message->angular_velocity.y,
+                               message->angular_velocity.z);
+    std::lock_guard<std::mutex> lock(imu_mutex);
+    if (!gyro_buffer.empty() && timestamp <= gyro_buffer.back().timestamp)
+        return;
+    gyro_buffer.push_back(GyroSample{timestamp, gyro});
+    while (!gyro_buffer.empty() && timestamp - gyro_buffer.front().timestamp > 2.0)
+        gyro_buffer.pop_front();
+}
+
+bool predictKeyframe(const std::map<int, cv::Point2f> &current)
+{
+    return shouldFullStereoRefresh(published_feature_history, current, FOCAL_LENGTH,
+                                   KEYFRAME_PARALLAX_PX, 20);
 }
 }
 
@@ -94,12 +137,17 @@ struct StereoMatchJob
     std::vector<cv::Point2f> left_pixels;
     std::vector<cv::Point2f> left_normalized;
     std::vector<int> feature_ids;
+    std::vector<int> active_feature_ids;
     std_msgs::Header header;
     sensor_msgs::PointCloudPtr estimator_features;
     int64_t frame_start_ns = 0;
     int64_t feature_end_ns = 0;
     double feature_ms = 0.0;
     std::size_t queue_depth = 0;
+    bool full_stereo_refresh = false;
+    int grid_occupied_cells = 0;
+    int quality_rejected = 0;
+    bool imu_used = false;
 };
 
 std::deque<StereoMatchJob> stereo_job_queue;
@@ -169,6 +217,12 @@ void resetTrackerForDiscontinuity()
     init_pub = false;
     trackerData[0] = FeatureTracker();
     trackerData[0].readIntrinsicParameter(CAM_NAMES[0]);
+    last_tracker_image_time = -1.0;
+    published_feature_history.clear();
+    {
+        std::lock_guard<std::mutex> lock(imu_mutex);
+        gyro_buffer.clear();
+    }
     if (stereo_matcher)
     {
         StereoMatchJob job;
@@ -229,8 +283,9 @@ sensor_msgs::PointCloudPtr makeStereoEstimatorMessage(
     sensor_msgs::PointCloudPtr message(new sensor_msgs::PointCloud);
     message->header = left_features.header;
     const char *channel_names[] = {
-        "id", "u", "v", "velocity_x", "velocity_y", "stereo_depth"};
-    message->channels.resize(6);
+        "id", "u", "v", "velocity_x", "velocity_y", "stereo_depth",
+        "track_age", "klt_error"};
+    message->channels.resize(8);
     for (std::size_t channel = 0; channel < message->channels.size(); ++channel)
         message->channels[channel].name = channel_names[channel];
 
@@ -248,9 +303,9 @@ sensor_msgs::PointCloudPtr makeStereoEstimatorMessage(
         const bool accepted = match && match->reject_code == STEREO_ACCEPTED;
 
         message->points.push_back(left_features.points[index]);
-        for (std::size_t channel = 0; channel < 5; ++channel)
+        for (std::size_t channel = 0; channel < 8; ++channel)
             message->channels[channel].values.push_back(left_features.channels[channel].values[index]);
-        message->channels[5].values.push_back(accepted ? match->depth : nan);
+        message->channels[5].values.back() = accepted ? match->depth : nan;
 
         if (!accepted)
             continue;
@@ -265,6 +320,8 @@ sensor_msgs::PointCloudPtr makeStereoEstimatorMessage(
         message->channels[3].values.push_back(match->right_velocity.x);
         message->channels[4].values.push_back(match->right_velocity.y);
         message->channels[5].values.push_back(nan);
+        message->channels[6].values.push_back(left_features.channels[6].values[index]);
+        message->channels[7].values.push_back(left_features.channels[7].values[index]);
     }
     return message;
 }
@@ -292,7 +349,7 @@ void stereoWorkerLoop()
         TicToc timer;
         const std::vector<StereoMatch> matches = stereo_matcher->match(
             job.left_image, job.right_image, job.left_pixels, job.left_normalized,
-            job.feature_ids, job.header.stamp.toSec());
+            job.feature_ids, job.header.stamp.toSec(), job.active_feature_ids);
         pub_stereo_feature.publish(makeStereoDiagnosticMessage(job.header, matches));
         if (job.estimator_features)
             pub_img.publish(makeStereoEstimatorMessage(*job.estimator_features, matches));
@@ -300,7 +357,9 @@ void stereoWorkerLoop()
         writeFeatureTiming(job.header.stamp.toNSec(), job.frame_start_ns,
                            job.feature_end_ns, job.feature_ms, stereo_ms,
                            monotonicNanoseconds(), job.queue_depth,
-                           static_cast<bool>(job.estimator_features));
+                           static_cast<bool>(job.estimator_features), job.feature_ids.size(),
+                           job.full_stereo_refresh, job.grid_occupied_cells,
+                           job.quality_rejected, job.imu_used);
         stereo_jobs_processed++;
         ROS_INFO("stereo matcher processing costs: %f", stereo_ms);
         if (stereo_jobs_processed % 300 == 0)
@@ -406,7 +465,16 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         PUB_THIS_FRAME = false;
 
     TicToc t_r;
-    trackerData[0].readImage(ptr->image, image_time);
+    Eigen::Matrix3d predicted_rotation;
+    const bool imu_used = rotationPrediction(last_tracker_image_time, image_time, predicted_rotation);
+    if (IMU_GUIDED_KLT)
+    {
+        if (imu_used) imu_prediction_used++;
+        else imu_prediction_fallback++;
+    }
+    trackerData[0].readImage(ptr->image, image_time,
+                             imu_used ? &predicted_rotation : nullptr);
+    last_tracker_image_time = image_time;
 
 #if SHOW_UNDISTORTION
     trackerData[0].showUndistortion("undistrotion_0");
@@ -418,6 +486,8 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
 
     sensor_msgs::PointCloudPtr pending_stereo_features;
     bool estimator_message_published = false;
+    bool predicted_keyframe = false;
+    std::map<int, cv::Point2f> published_features;
     if (PUB_THIS_FRAME)
     {
         pub_count++;
@@ -427,6 +497,9 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         sensor_msgs::ChannelFloat32 v_of_point;
         sensor_msgs::ChannelFloat32 velocity_x_of_point;
         sensor_msgs::ChannelFloat32 velocity_y_of_point;
+        sensor_msgs::ChannelFloat32 stereo_depth_of_point;
+        sensor_msgs::ChannelFloat32 track_age_of_point;
+        sensor_msgs::ChannelFloat32 klt_error_of_point;
 
         feature_points->header = img_msg->header;
         feature_points->header.frame_id = "world";
@@ -450,16 +523,27 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
             v_of_point.values.push_back(cur_pts[j].y);
             velocity_x_of_point.values.push_back(pts_velocity[j].x);
             velocity_y_of_point.values.push_back(pts_velocity[j].y);
+            stereo_depth_of_point.values.push_back(std::numeric_limits<float>::quiet_NaN());
+            track_age_of_point.values.push_back(trackerData[0].track_cnt[j]);
+            klt_error_of_point.values.push_back(trackerData[0].track_errors[j]);
+            published_features[ids[j]] = un_pts[j];
         }
         feature_points->channels.push_back(id_of_point);
         feature_points->channels.push_back(u_of_point);
         feature_points->channels.push_back(v_of_point);
         feature_points->channels.push_back(velocity_x_of_point);
         feature_points->channels.push_back(velocity_y_of_point);
+        feature_points->channels.push_back(stereo_depth_of_point);
+        feature_points->channels.push_back(track_age_of_point);
+        feature_points->channels.push_back(klt_error_of_point);
+        predicted_keyframe = predictKeyframe(published_features);
+        published_feature_history.push_back(published_features);
+        while (published_feature_history.size() > 2)
+            published_feature_history.pop_front();
         ROS_DEBUG("publish %f, at %f", feature_points->header.stamp.toSec(), ros::Time::now().toSec());
         if (!init_pub)
             init_pub = true;
-        else if (NUM_OF_CAM == 2 && STEREO_USE_DEPTH_INIT)
+        else if (NUM_OF_CAM == 2 && (STEREO_USE_DEPTH_INIT || STEREO_USE_RIGHT_FACTORS))
             pending_stereo_features = feature_points;
         else
         {
@@ -482,19 +566,37 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
 
     const double feature_ms = t_r.toc();
     const int64_t feature_end_ns = monotonicNanoseconds();
-    if (STEREO_TRACK && right_ptr && stereo_matcher)
+    const bool request_stereo_frame = STEREO_MATCH_POLICY == "all" ||
+                                      static_cast<bool>(pending_stereo_features);
+    if (STEREO_TRACK && right_ptr && stereo_matcher && request_stereo_frame)
     {
         StereoMatchJob job;
-        job.left_image = trackerData[0].cur_img.clone();
-        job.right_image = right_ptr->image.clone();
-        job.left_pixels = trackerData[0].cur_pts;
-        job.left_normalized = trackerData[0].cur_un_pts;
-        job.feature_ids = trackerData[0].ids;
+        const bool full_refresh = STEREO_MATCH_POLICY == "all" || predicted_keyframe;
+        for (std::size_t index = 0; index < trackerData[0].ids.size(); ++index)
+        {
+            job.active_feature_ids.push_back(trackerData[0].ids[index]);
+            if (STEREO_MATCH_POLICY != "all" && trackerData[0].track_cnt[index] <= 1)
+                continue;
+            if (!full_refresh && trackerData[0].track_cnt[index] != 2)
+                continue;
+            job.left_pixels.push_back(trackerData[0].cur_pts[index]);
+            job.left_normalized.push_back(trackerData[0].cur_un_pts[index]);
+            job.feature_ids.push_back(trackerData[0].ids[index]);
+        }
+        if (!job.feature_ids.empty())
+        {
+            job.left_image = trackerData[0].cur_img.clone();
+            job.right_image = right_ptr->image.clone();
+        }
         job.header = img_msg->header;
         job.estimator_features = pending_stereo_features;
         job.frame_start_ns = frame_start_ns;
         job.feature_end_ns = feature_end_ns;
         job.feature_ms = feature_ms;
+        job.full_stereo_refresh = full_refresh;
+        job.grid_occupied_cells = trackerData[0].grid_occupied_cells;
+        job.quality_rejected = trackerData[0].quality_rejected_count;
+        job.imu_used = imu_used;
         {
             std::lock_guard<std::mutex> lock(stereo_job_mutex);
             stereo_job_queue.push_back(std::move(job));
@@ -507,7 +609,9 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
     {
         writeFeatureTiming(img_msg->header.stamp.toNSec(), frame_start_ns,
                            feature_end_ns, feature_ms, -1.0,
-                           monotonicNanoseconds(), 0, true);
+                           monotonicNanoseconds(), 0, true, 0, false,
+                           trackerData[0].grid_occupied_cells,
+                           trackerData[0].quality_rejected_count, imu_used);
     }
     ROS_INFO("whole feature tracker processing costs: %f", feature_ms);
 }
@@ -619,7 +723,8 @@ int main(int argc, char **argv)
         benchmark_trace.open(std::string(benchmark_dir) + "/feature_timing.csv");
         benchmark_trace << "timestamp_ns,frame_start_monotonic_ns,feature_end_monotonic_ns,"
                            "feature_tracking_ms,stereo_matching_ms,publish_monotonic_ns,"
-                           "stereo_queue_depth,estimator_published\n";
+                           "stereo_queue_depth,estimator_published,stereo_candidates,"
+                           "full_stereo_refresh,grid_occupied_cells,quality_rejected,imu_prediction_used\n";
     }
 
     try
@@ -667,6 +772,10 @@ int main(int argc, char **argv)
     ros::Subscriber mono_subscriber;
     ros::Subscriber left_subscriber;
     ros::Subscriber right_subscriber;
+    ros::Subscriber imu_subscriber;
+    if (IMU_GUIDED_KLT)
+        imu_subscriber = node.subscribe(IMU_TOPIC, 2000, imuCallback,
+                                        ros::TransportHints().tcpNoDelay());
     if (NUM_OF_CAM == 1)
     {
         mono_subscriber = node.subscribe(IMAGE_TOPIC, 100, monoImageCallback);

@@ -47,6 +47,10 @@ int STEREO_NEC_MIN_TRACKS_PER_PAIR = 15;
 double STEREO_NEC_MIN_PARALLAX_PX = 1.0;
 double STEREO_NEC_MAX_BIAS_NORM = 0.5;
 int STEREO_NEC_MAX_ITERATIONS = 10;
+int FEATURE_QUALITY_PRUNING = 0;
+double FEATURE_REPROJECTION_ERROR_MAX = 3.0;
+int FEATURE_BAD_STREAK_LIMIT = 2;
+int FEATURE_MIN_BACKEND_COUNT = 30;
 
 template <typename T>
 T readParam(ros::NodeHandle &n, std::string name)
@@ -176,12 +180,18 @@ void readParameters(ros::NodeHandle &n)
         readOptionalDouble(fsSettings, "stereo_nec_max_bias_norm", 0.5);
     STEREO_NEC_MAX_ITERATIONS =
         readOptionalInt(fsSettings, "stereo_nec_max_iterations", 10);
+    FEATURE_QUALITY_PRUNING = readOptionalInt(fsSettings, "feature_quality_pruning", 0);
+    FEATURE_REPROJECTION_ERROR_MAX =
+        readOptionalDouble(fsSettings, "feature_reprojection_error_max", 3.0);
+    FEATURE_BAD_STREAK_LIMIT = readOptionalInt(fsSettings, "feature_bad_streak_limit", 2);
+    FEATURE_MIN_BACKEND_COUNT = readOptionalInt(fsSettings, "feature_min_backend_count", 30);
     if ((STEREO_USE_DEPTH_INIT != 0 && STEREO_USE_DEPTH_INIT != 1) ||
         (STEREO_USE_METRIC_INIT != 0 && STEREO_USE_METRIC_INIT != 1) ||
         (STEREO_USE_RIGHT_FACTORS != 0 && STEREO_USE_RIGHT_FACTORS != 1) ||
         (STEREO_USE_GEOMETRY_WEIGHT != 0 && STEREO_USE_GEOMETRY_WEIGHT != 1) ||
         (STEREO_USE_DEPTH_PRIOR != 0 && STEREO_USE_DEPTH_PRIOR != 1) ||
-        (STEREO_USE_NEC_BIAS != 0 && STEREO_USE_NEC_BIAS != 1))
+        (STEREO_USE_NEC_BIAS != 0 && STEREO_USE_NEC_BIAS != 1) ||
+        (FEATURE_QUALITY_PRUNING != 0 && FEATURE_QUALITY_PRUNING != 1))
         throw std::runtime_error("stereo mode switches must be 0 or 1");
     if (STEREO_USE_DEPTH_INIT && FEATURE_CAMERA_COUNT != 2)
         throw std::runtime_error("stereo_use_depth_init=1 requires num_of_cam=2");
@@ -212,6 +222,9 @@ void readParameters(ros::NodeHandle &n)
     if (STEREO_DEPTH_PRIOR_WEIGHT < 0.0 || STEREO_DEPTH_PRIOR_WEIGHT > 1.0 ||
         STEREO_DEPTH_PRIOR_SIGMA_PX <= 0.0)
         throw std::runtime_error("invalid stereo depth prior weight or uncertainty");
+    if (FEATURE_REPROJECTION_ERROR_MAX <= 0.0 || FEATURE_BAD_STREAK_LIMIT <= 0 ||
+        FEATURE_MIN_BACKEND_COUNT < 0)
+        throw std::runtime_error("invalid feature quality pruning configuration");
     NUM_OF_CAM = STEREO_USE_RIGHT_FACTORS ? 2 : 1;
 
     SOLVER_TIME = fsSettings["max_solver_time"];

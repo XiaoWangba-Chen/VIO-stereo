@@ -290,6 +290,49 @@ void FeatureManager::removeOutlier()
     }
 }
 
+int FeatureManager::pruneLowQuality()
+{
+    if (!FEATURE_QUALITY_PRUNING)
+        return 0;
+    int eligible = getFeatureCount();
+    struct Candidate
+    {
+        int id;
+        int streak;
+        double error;
+    };
+    vector<Candidate> candidates;
+    for (const auto &item : feature)
+    {
+        const bool optimizer_eligible = item.feature_per_frame.size() >= 2 &&
+                                        item.start_frame < WINDOW_SIZE - 2;
+        if (optimizer_eligible && item.quality_bad_streak >= FEATURE_BAD_STREAK_LIMIT)
+            candidates.push_back(Candidate{item.feature_id, item.quality_bad_streak,
+                                           item.last_median_reprojection_error});
+    }
+    sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.streak != b.streak) return a.streak > b.streak;
+        if (a.error != b.error) return a.error > b.error;
+        return a.id < b.id;
+    });
+    const int removal_limit = std::min<int>(candidates.size(),
+                                             std::max(0, eligible - FEATURE_MIN_BACKEND_COUNT));
+    int removed = 0;
+    for (int index = 0; index < removal_limit; ++index)
+    {
+        const int id = candidates[index].id;
+        const auto found = find_if(feature.begin(), feature.end(), [id](const FeaturePerId &item) {
+            return item.feature_id == id;
+        });
+        if (found != feature.end())
+        {
+            feature.erase(found);
+            removed++;
+        }
+    }
+    return removed;
+}
+
 void FeatureManager::removeBackShiftDepth(Eigen::Matrix3d marg_R, Eigen::Vector3d marg_P, Eigen::Matrix3d new_R, Eigen::Vector3d new_P)
 {
     for (auto it = feature.begin(), it_next = feature.begin();

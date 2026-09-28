@@ -2,6 +2,14 @@
 
 #include "../src/feature_manager.h"
 
+int NUM_OF_CAM = 1;
+double INIT_DEPTH = 5.0;
+double MIN_PARALLAX = 10.0 / FOCAL_LENGTH;
+int FEATURE_QUALITY_PRUNING = 1;
+double FEATURE_REPROJECTION_ERROR_MAX = 3.0;
+int FEATURE_BAD_STREAK_LIMIT = 2;
+int FEATURE_MIN_BACKEND_COUNT = 2;
+
 namespace
 {
 FeatureFrameObservation makeObservation(bool with_right, double depth)
@@ -66,6 +74,35 @@ TEST(StereoObservation, RemovingRightObservationPreservesLeftTrack)
     EXPECT_TRUE(std::isnan(frame.stereo_depth));
     EXPECT_TRUE(frame.point.isApprox(left_point));
     EXPECT_TRUE(frame.uv.isApprox(left_uv));
+}
+
+TEST(StereoObservation, CarriesFrontendQualityMetadata)
+{
+    FeatureFrameObservation observation = makeObservation(false, 2.5);
+    observation.left.track_age = 7;
+    observation.left.tracking_error = 1.25;
+    FeaturePerFrame frame(observation, 0.0);
+    EXPECT_EQ(7, frame.track_age);
+    EXPECT_DOUBLE_EQ(1.25, frame.tracking_error);
+}
+
+TEST(StereoObservation, PrunesOnlyAfterBadStreakAndHonorsFeatureFloor)
+{
+    Eigen::Matrix3d rotations[WINDOW_SIZE + 1];
+    for (int index = 0; index <= WINDOW_SIZE; ++index)
+        rotations[index].setIdentity();
+    FeatureManager manager(rotations);
+    for (int id = 0; id < 4; ++id)
+    {
+        manager.feature.emplace_back(id, 0);
+        FeaturePerId &feature = manager.feature.back();
+        feature.feature_per_frame.emplace_back(makeObservation(false, 2.0), 0.0);
+        feature.feature_per_frame.emplace_back(makeObservation(false, 2.0), 0.0);
+        feature.quality_bad_streak = id == 0 ? 1 : 2;
+    }
+    EXPECT_EQ(2, manager.pruneLowQuality());
+    EXPECT_EQ(2, manager.getFeatureCount());
+    EXPECT_EQ(1, manager.feature.front().quality_bad_streak);
 }
 
 int main(int argc, char **argv)

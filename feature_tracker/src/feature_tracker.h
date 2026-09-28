@@ -14,6 +14,7 @@
 #include "camodocal/camera_models/PinholeCamera.h"
 
 #include "parameters.h"
+#include "frontend_policy.h"
 #include "tic_toc.h"
 
 using namespace std;
@@ -30,11 +31,14 @@ class FeatureTracker
   public:
     FeatureTracker();
 
-    void readImage(const cv::Mat &_img,double _cur_time);
+    void readImage(const cv::Mat &_img, double _cur_time,
+                   const Eigen::Matrix3d *rotation_prediction = nullptr);
 
     void setMask();
 
     void addPoints();
+
+    void detectGridPoints();
 
     bool updateID(unsigned int i);
 
@@ -55,11 +59,15 @@ class FeatureTracker
     vector<cv::Point2f> pts_velocity;
     vector<int> ids;
     vector<int> track_cnt;
+    vector<float> track_errors;
+    vector<float> corner_scores;
     map<int, cv::Point2f> cur_un_pts_map;
     map<int, cv::Point2f> prev_un_pts_map;
     camodocal::CameraPtr m_camera;
     double cur_time;
     double prev_time;
+    int grid_occupied_cells = 0;
+    int quality_rejected_count = 0;
 
     static int n_id;
 };

@@ -59,9 +59,10 @@ add_executable(vins_estimator
 target_link_libraries(vins_estimator ${catkin_LIBRARIES} ${OpenCV_LIBS} ${CERES_LIBRARIES}) 
 
 if(CATKIN_ENABLE_TESTING)
+  add_library(feature_manager_test_support STATIC src/feature_manager.cpp)
   catkin_add_gtest(stereo_observation_test tests/stereo_observation_test.cpp)
   if(TARGET stereo_observation_test)
-    target_link_libraries(stereo_observation_test ${catkin_LIBRARIES})
+    target_link_libraries(stereo_observation_test feature_manager_test_support ${catkin_LIBRARIES})
   endif()
   add_library(inverse_depth_prior_factor_test_support STATIC
     src/factor/inverse_depth_prior_factor.cpp)

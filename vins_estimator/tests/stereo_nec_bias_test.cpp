@@ -117,3 +117,9 @@ TEST(StereoNecBias, RejectsInsufficientTracksWithoutChangingOutput)
                                               solved_bg, stats, reason));
     EXPECT_EQ(Eigen::Vector3d(7.0, 8.0, 9.0), solved_bg);
 }
+
+int main(int argc, char **argv)
+{
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

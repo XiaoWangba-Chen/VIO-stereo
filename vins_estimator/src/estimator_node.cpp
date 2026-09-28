@@ -310,12 +310,14 @@ void process()
             TicToc t_s;
             const int64_t backend_start_ns = monotonicNanoseconds();
             FeatureFrameObservations image;
-            bool valid_feature_message = img_msg->channels.size() == 5 || img_msg->channels.size() == 6;
+            bool valid_feature_message = img_msg->channels.size() == 5 ||
+                                         img_msg->channels.size() == 6 ||
+                                         img_msg->channels.size() == 8;
             for (std::size_t channel = 0; valid_feature_message && channel < img_msg->channels.size(); ++channel)
                 valid_feature_message = img_msg->channels[channel].values.size() == img_msg->points.size();
             if (!valid_feature_message)
             {
-                ROS_ERROR_THROTTLE(1.0, "discard malformed feature message: expected 5 or 6 aligned channels");
+                ROS_ERROR_THROTTLE(1.0, "discard malformed feature message: expected 5, 6, or 8 aligned channels");
                 continue;
             }
             for (unsigned int i = 0; i < img_msg->points.size(); i++)
@@ -340,6 +342,18 @@ void process()
                 observation.point << x, y, z;
                 observation.uv << p_u, p_v;
                 observation.velocity << velocity_x, velocity_y;
+                if (img_msg->channels.size() == 8)
+                {
+                    observation.track_age = std::max(0, static_cast<int>(
+                        img_msg->channels[6].values[i] + 0.5f));
+                    observation.tracking_error = img_msg->channels[7].values[i];
+                    if (!std::isfinite(observation.tracking_error) ||
+                        observation.tracking_error < 0.0)
+                    {
+                        valid_feature_message = false;
+                        break;
+                    }
+                }
                 FeatureFrameObservation &feature = image[feature_id];
                 if (camera_id == 0)
                 {
@@ -350,7 +364,7 @@ void process()
                     }
                     feature.has_left = true;
                     feature.left = observation;
-                    if (img_msg->channels.size() == 6)
+                    if (img_msg->channels.size() == 6 || img_msg->channels.size() == 8)
                     {
                         const double depth = img_msg->channels[5].values[i];
                         if (std::isfinite(depth) && depth > 0.0)
@@ -407,7 +421,8 @@ void process()
                     benchmark_trace << timing.marginalization_ms;
                 benchmark_trace << ',' << (timing.keyframe ? 1 : 0) << ','
                                 << timing.window_states << ',' << measurement.first.size() << ','
-                                << std::max(0.0, predicted_time_snapshot - img_msg->header.stamp.toSec())
+                                << std::max(0.0, predicted_time_snapshot - img_msg->header.stamp.toSec()) << ','
+                                << timing.quality_pruned
                                 << '\n';
                 benchmark_trace.flush();
             }
@@ -446,7 +461,7 @@ int main(int argc, char **argv)
         benchmark_trace.open(std::string(benchmark_dir) + "/backend_timing.csv");
         benchmark_trace << "timestamp_ns,backend_start_monotonic_ns,backend_finish_monotonic_ns,"
                            "backend_total_ms,optimization_ms,marginalization_ms,keyframe,"
-                           "window_states,imu_samples,imu_span_s\n";
+                           "window_states,imu_samples,imu_span_s,quality_pruned\n";
     }
     try
     {

@@ -307,6 +307,7 @@ void Estimator::processImage(const FeatureFrameObservations &image, const std_ms
                 TicToc t_initial_slide;
                 slideWindow();
                 f_manager.removeFailures();
+                benchmark_timing.quality_pruned = f_manager.pruneLowQuality();
                 benchmark_timing.marginalization_ms = t_initial_slide.toc();
                 benchmark_timing.marginalization_ran = true;
                 ROS_INFO("Initialization finish!");
@@ -350,6 +351,7 @@ void Estimator::processImage(const FeatureFrameObservations &image, const std_ms
         TicToc t_margin;
         slideWindow();
         f_manager.removeFailures();
+        benchmark_timing.quality_pruned = f_manager.pruneLowQuality();
         benchmark_timing.marginalization_ms = t_margin.toc();
         benchmark_timing.marginalization_ran = true;
         ROS_DEBUG("marginalization costs: %fms", t_margin.toc());
@@ -1243,6 +1245,7 @@ void Estimator::optimization()
         const int imu_i = it_per_id.start_frame;
         int imu_j = imu_i - 1;
         const Vector3d &anchor_point = it_per_id.feature_per_frame.front().point;
+        vector<double> feature_left_errors;
         for (auto &it_per_frame : it_per_id.feature_per_frame)
         {
             ++imu_j;
@@ -1251,7 +1254,10 @@ void Estimator::optimization()
                     anchor_point, it_per_frame.point, inverse_depth,
                     para_Pose[imu_i], para_Pose[imu_j],
                     para_Ex_Pose[0], para_Ex_Pose[0], error_pixels))
+            {
                 left_errors.push_back(error_pixels);
+                feature_left_errors.push_back(error_pixels);
+            }
 
             if (!STEREO_USE_RIGHT_FACTORS || !it_per_frame.is_stereo)
                 continue;
@@ -1268,6 +1274,17 @@ void Estimator::optimization()
                 continue;
             }
             right_errors.push_back(error_pixels);
+        }
+        if (FEATURE_QUALITY_PRUNING && it_per_id.used_num >= 4)
+        {
+            const bool invalid_depth = !std::isfinite(inverse_depth) || inverse_depth <= 0.0;
+            const double feature_median = medianError(feature_left_errors);
+            it_per_id.last_median_reprojection_error = feature_median;
+            if (invalid_depth || feature_left_errors.empty() ||
+                feature_median > FEATURE_REPROJECTION_ERROR_MAX)
+                it_per_id.quality_bad_streak++;
+            else
+                it_per_id.quality_bad_streak = 0;
         }
     }
     for (const auto &it_per_id : f_manager.feature)

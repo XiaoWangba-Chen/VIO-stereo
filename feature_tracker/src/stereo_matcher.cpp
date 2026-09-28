@@ -92,23 +92,36 @@ std::vector<StereoMatch> StereoMatcher::match(const cv::Mat &left_image,
                                               const std::vector<cv::Point2f> &left_pixels,
                                               const std::vector<cv::Point2f> &left_normalized,
                                               const std::vector<int> &feature_ids,
-                                              double timestamp)
+                                              double timestamp,
+                                              const std::vector<int> &active_feature_ids)
 {
     if (left_pixels.size() != left_normalized.size() || left_pixels.size() != feature_ids.size())
         throw std::invalid_argument("stereo matcher input vectors have different sizes");
-    if (left_image.empty() || right_image.empty() || left_image.size() != right_image.size())
-        throw std::invalid_argument("stereo matcher images are empty or have different sizes");
 
     stats_.frames++;
     stats_.candidates += left_pixels.size();
 
     std::vector<StereoMatch> matches(left_pixels.size());
+    const std::vector<int> &active_ids = active_feature_ids.empty() ? feature_ids : active_feature_ids;
     if (left_pixels.empty())
     {
-        previous_right_normalized_.clear();
+        std::map<int, StereoPixelHistory> kept_pixels;
+        std::map<int, cv::Point2f> kept_normalized;
+        std::map<int, double> kept_timestamps;
+        for (const int id : active_ids)
+        {
+            if (previous_pixel_history_.count(id)) kept_pixels[id] = previous_pixel_history_[id];
+            if (previous_right_normalized_.count(id)) kept_normalized[id] = previous_right_normalized_[id];
+            if (previous_right_timestamps_.count(id)) kept_timestamps[id] = previous_right_timestamps_[id];
+        }
+        previous_pixel_history_.swap(kept_pixels);
+        previous_right_normalized_.swap(kept_normalized);
+        previous_right_timestamps_.swap(kept_timestamps);
         previous_timestamp_ = timestamp;
         return matches;
     }
+    if (left_image.empty() || right_image.empty() || left_image.size() != right_image.size())
+        throw std::invalid_argument("stereo matcher images are empty or have different sizes");
 
     cv::Mat prepared_right;
     if (options_.equalize)
@@ -179,21 +192,24 @@ std::vector<StereoMatch> StereoMatcher::match(const cv::Mat &left_image,
         }
     }
 
-    const double delta_time = timestamp - previous_timestamp_;
-    const bool velocity_time_valid = previous_timestamp_ >= 0.0 && delta_time > 0.0;
     std::map<int, cv::Point2f> current_right_normalized;
+    std::map<int, double> current_right_timestamps;
     std::map<int, StereoPixelHistory> current_pixel_history;
     std::vector<float> accepted_disparities;
 
     // Keep the last accepted pixel pair while an ID remains active.  This lets a
     // one-frame KLT failure recover on the next frame without making velocity
     // non-consecutive (the normalized velocity history below is still dropped).
-    for (const int feature_id : feature_ids)
+    for (const int feature_id : active_ids)
     {
         const std::map<int, StereoPixelHistory>::const_iterator previous =
             previous_pixel_history_.find(feature_id);
         if (previous != previous_pixel_history_.end())
             current_pixel_history[feature_id] = previous->second;
+        if (previous_right_normalized_.count(feature_id))
+            current_right_normalized[feature_id] = previous_right_normalized_[feature_id];
+        if (previous_right_timestamps_.count(feature_id))
+            current_right_timestamps[feature_id] = previous_right_timestamps_[feature_id];
     }
 
     for (std::size_t index = 0; index < matches.size(); ++index)
@@ -239,9 +255,14 @@ std::vector<StereoMatch> StereoMatcher::match(const cv::Mat &left_image,
         {
             const std::map<int, cv::Point2f>::const_iterator previous =
                 previous_right_normalized_.find(match.feature_id);
-            if (velocity_time_valid && previous != previous_right_normalized_.end())
-                match.right_velocity = (match.right_normalized - previous->second) / delta_time;
+            const std::map<int, double>::const_iterator previous_time =
+                previous_right_timestamps_.find(match.feature_id);
+            const double feature_delta = previous_time == previous_right_timestamps_.end() ?
+                -1.0 : timestamp - previous_time->second;
+            if (previous != previous_right_normalized_.end() && feature_delta > 0.0)
+                match.right_velocity = (match.right_normalized - previous->second) / feature_delta;
             current_right_normalized[match.feature_id] = match.right_normalized;
+            current_right_timestamps[match.feature_id] = timestamp;
             StereoPixelHistory history;
             history.left_pixel = match.left_pixel;
             history.right_pixel = match.right_pixel;
@@ -260,6 +281,7 @@ std::vector<StereoMatch> StereoMatcher::match(const cv::Mat &left_image,
 
     previous_pixel_history_.swap(current_pixel_history);
     previous_right_normalized_.swap(current_right_normalized);
+    previous_right_timestamps_.swap(current_right_timestamps);
     previous_timestamp_ = timestamp;
     return matches;
 }
@@ -268,6 +290,7 @@ void StereoMatcher::reset()
 {
     previous_pixel_history_.clear();
     previous_right_normalized_.clear();
+    previous_right_timestamps_.clear();
     previous_median_disparity_ = quietNaN();
     previous_timestamp_ = -1.0;
 }

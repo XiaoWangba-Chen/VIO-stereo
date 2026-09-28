@@ -58,6 +58,10 @@ extern int STEREO_NEC_MIN_TRACKS_PER_PAIR;
 extern double STEREO_NEC_MIN_PARALLAX_PX;
 extern double STEREO_NEC_MAX_BIAS_NORM;
 extern int STEREO_NEC_MAX_ITERATIONS;
+extern int FEATURE_QUALITY_PRUNING;
+extern double FEATURE_REPROJECTION_ERROR_MAX;
+extern int FEATURE_BAD_STREAK_LIMIT;
+extern int FEATURE_MIN_BACKEND_COUNT;
 
 
 void readParameters(ros::NodeHandle &n);

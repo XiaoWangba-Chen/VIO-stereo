@@ -161,6 +161,44 @@ TEST(StereoMatcher, VelocityRequiresConsecutiveMatchesAndResetClearsIt)
     EXPECT_FLOAT_EQ(0.0f, after_reset.right_velocity.y);
 }
 
+TEST(StereoMatcher, SparseCandidatesPreserveActiveTrackHistory)
+{
+    cv::Mat base(kHeight, kWidth, CV_8UC1);
+    cv::randu(base, 0, 255);
+    cv::GaussianBlur(base, base, cv::Size(3, 3), 0.8);
+    camodocal::CameraPtr camera(new camodocal::PinholeCamera(
+        "right", kWidth, kHeight, 0.0, 0.0, 0.0, 0.0,
+        kFocal, kFocal, 160.0, 120.0));
+    StereoMatcher matcher(camera, defaultOptions());
+
+    const std::vector<int> active{42, 43};
+    std::vector<cv::Point2f> pixels{cv::Point2f(140.0f, 100.0f),
+                                    cv::Point2f(180.0f, 140.0f)};
+    std::vector<cv::Point2f> normalized{cv::Point2f(-0.1f, -0.1f),
+                                        cv::Point2f(0.1f, 0.1f)};
+    ASSERT_EQ(STEREO_ACCEPTED,
+              matcher.match(base, translateImage(base, -8.0), pixels, normalized,
+                            active, 1.0, active)[0].reject_code);
+
+    std::vector<cv::Point2f> only_second{pixels[1]};
+    std::vector<cv::Point2f> only_second_normalized{normalized[1]};
+    std::vector<int> only_second_id{43};
+    ASSERT_EQ(STEREO_ACCEPTED,
+              matcher.match(base, translateImage(base, -8.0), only_second,
+                            only_second_normalized, only_second_id, 1.1, active)[0].reject_code);
+
+    pixels[0].x += 2.0f;
+    normalized[0].x += 2.0 / kFocal;
+    std::vector<cv::Point2f> only_first{pixels[0]};
+    std::vector<cv::Point2f> only_first_normalized{normalized[0]};
+    std::vector<int> only_first_id{42};
+    const StereoMatch recovered = matcher.match(
+        translateImage(base, 2.0), translateImage(base, -6.0), only_first,
+        only_first_normalized, only_first_id, 1.2, active)[0];
+    ASSERT_EQ(STEREO_ACCEPTED, recovered.reject_code);
+    EXPECT_NEAR((2.0 / kFocal) / 0.2, recovered.right_velocity.x, 0.02);
+}
+
 int main(int argc, char **argv)
 {
     testing::InitGoogleTest(&argc, argv);

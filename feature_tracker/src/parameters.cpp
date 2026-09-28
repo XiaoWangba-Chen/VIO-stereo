@@ -33,6 +33,20 @@ int NUM_OF_CAM = 1;
 int STEREO_USE_DEPTH_INIT = 0;
 int STEREO_USE_METRIC_INIT = 0;
 int STEREO_USE_RIGHT_FACTORS = 0;
+int FEATURE_GRID_ENABLE = 0;
+int FEATURE_GRID_ROWS = 6;
+int FEATURE_GRID_COLS = 8;
+int FEATURE_BORDER_MARGIN = 10;
+double FEATURE_KLT_ERROR_MAX = 30.0;
+int FEATURE_QUALITY_PRUNING = 0;
+double FEATURE_REPROJECTION_ERROR_MAX = 3.0;
+int FEATURE_BAD_STREAK_LIMIT = 2;
+int FEATURE_MIN_BACKEND_COUNT = 30;
+std::string STEREO_MATCH_POLICY = "all";
+int IMU_GUIDED_KLT = 0;
+double IMU_PREDICTION_MAX_DT = 0.1;
+double KEYFRAME_PARALLAX_PX = 10.0;
+Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION = Eigen::Matrix3d::Identity();
 
 template <typename T>
 T readParam(ros::NodeHandle &n, std::string name)
@@ -72,6 +86,17 @@ double readOptionalDouble(const cv::FileStorage &settings, const std::string &na
 {
     const cv::FileNode node = settings[name];
     return node.empty() ? default_value : static_cast<double>(node);
+}
+
+std::string readOptionalString(const cv::FileStorage &settings, const std::string &name,
+                               const std::string &default_value)
+{
+    const cv::FileNode node = settings[name];
+    if (node.empty())
+        return default_value;
+    std::string value;
+    node >> value;
+    return value;
 }
 
 std::string readRequiredString(const cv::FileStorage &settings, const std::string &name)
@@ -206,6 +231,29 @@ void readParameters(ros::NodeHandle &n)
     SHOW_TRACK = fsSettings["show_track"];
     EQUALIZE = fsSettings["equalize"];
     FISHEYE = fsSettings["fisheye"];
+    KEYFRAME_PARALLAX_PX = readOptionalDouble(fsSettings, "keyframe_parallax", 10.0);
+    FEATURE_GRID_ENABLE = readOptionalInt(fsSettings, "feature_grid_enable", 0);
+    FEATURE_GRID_ROWS = readOptionalInt(fsSettings, "feature_grid_rows", 6);
+    FEATURE_GRID_COLS = readOptionalInt(fsSettings, "feature_grid_cols", 8);
+    FEATURE_BORDER_MARGIN = readOptionalInt(fsSettings, "feature_border_margin", 10);
+    FEATURE_KLT_ERROR_MAX = readOptionalDouble(fsSettings, "feature_klt_error_max", 30.0);
+    FEATURE_QUALITY_PRUNING = readOptionalInt(fsSettings, "feature_quality_pruning", 0);
+    FEATURE_REPROJECTION_ERROR_MAX =
+        readOptionalDouble(fsSettings, "feature_reprojection_error_max", 3.0);
+    FEATURE_BAD_STREAK_LIMIT = readOptionalInt(fsSettings, "feature_bad_streak_limit", 2);
+    FEATURE_MIN_BACKEND_COUNT = readOptionalInt(fsSettings, "feature_min_backend_count", 30);
+    STEREO_MATCH_POLICY = readOptionalString(fsSettings, "stereo_match_policy", "all");
+    IMU_GUIDED_KLT = readOptionalInt(fsSettings, "imu_guided_klt", 0);
+    IMU_PREDICTION_MAX_DT = readOptionalDouble(fsSettings, "imu_prediction_max_dt", 0.1);
+    if ((FEATURE_GRID_ENABLE != 0 && FEATURE_GRID_ENABLE != 1) ||
+        (FEATURE_QUALITY_PRUNING != 0 && FEATURE_QUALITY_PRUNING != 1) ||
+        (IMU_GUIDED_KLT != 0 && IMU_GUIDED_KLT != 1) ||
+        FEATURE_GRID_ROWS <= 0 || FEATURE_GRID_COLS <= 0 || FEATURE_BORDER_MARGIN < 1 ||
+        FEATURE_KLT_ERROR_MAX <= 0.0 || FEATURE_REPROJECTION_ERROR_MAX <= 0.0 ||
+        FEATURE_BAD_STREAK_LIMIT <= 0 || FEATURE_MIN_BACKEND_COUNT < 0 ||
+        IMU_PREDICTION_MAX_DT <= 0.0 ||
+        (STEREO_MATCH_POLICY != "all" && STEREO_MATCH_POLICY != "on_demand"))
+        throw std::runtime_error("invalid lightweight frontend configuration");
     if (FISHEYE == 1)
         FISHEYE_MASK = VINS_FOLDER_PATH + "config/fisheye_mask.jpg";
     CAM_NAMES.clear();
@@ -250,6 +298,17 @@ void readParameters(ros::NodeHandle &n)
         validateStereoIntrinsics(CAM_NAMES[0], CAM_NAMES[1]);
         if (STEREO_TRACK)
             STEREO_BASELINE_X = readAndValidateStereoBaseline(fsSettings);
+    }
+
+    cv::Mat cv_left_rotation;
+    fsSettings["extrinsicRotation"] >> cv_left_rotation;
+    if (!cv_left_rotation.empty())
+    {
+        if (cv_left_rotation.rows != 3 || cv_left_rotation.cols != 3)
+            throw std::runtime_error("invalid extrinsicRotation dimensions");
+        cv::cv2eigen(cv_left_rotation, LEFT_CAMERA_TO_IMU_ROTATION);
+        LEFT_CAMERA_TO_IMU_ROTATION =
+            Eigen::Quaterniond(LEFT_CAMERA_TO_IMU_ROTATION).normalized().toRotationMatrix();
     }
 
     WINDOW_SIZE = 20;
