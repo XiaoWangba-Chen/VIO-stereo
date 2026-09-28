@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <thread>
 #include <set>
 
@@ -70,7 +71,11 @@ void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end
                         double feature_ms, double stereo_ms, int64_t publish_ns,
                         std::size_t stereo_queue_depth, bool estimator_published,
                         std::size_t stereo_candidates, bool full_stereo_refresh,
-                        int grid_occupied_cells, int quality_rejected, bool imu_used)
+                        int grid_occupied_cells, double grid_entropy,
+                        int quality_rejected, bool imu_used, int active_tracks,
+                        double mean_track_age, int ransac_input, int ransac_inliers,
+                        int klt_input, int klt_survived, int stereo_accepted,
+                        double stereo_epipolar_mean, double stereo_fb_mean)
 {
     if (!benchmark_trace.is_open())
         return;
@@ -82,8 +87,12 @@ void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end
     benchmark_trace << ',' << publish_ns << ',' << stereo_queue_depth << ','
                     << (estimator_published ? 1 : 0) << ',' << stereo_candidates << ','
                     << (full_stereo_refresh ? 1 : 0)
-                    << ',' << grid_occupied_cells << ',' << quality_rejected << ','
-                    << (imu_used ? 1 : 0) << '\n';
+                    << ',' << grid_occupied_cells << ',' << grid_entropy << ','
+                    << quality_rejected << ',' << (imu_used ? 1 : 0) << ','
+                    << active_tracks << ',' << mean_track_age << ',' << ransac_input << ','
+                    << ransac_inliers << ',' << klt_input << ',' << klt_survived << ','
+                    << stereo_accepted << ',' << stereo_epipolar_mean << ','
+                    << stereo_fb_mean << '\n';
     benchmark_trace.flush();
 }
 
@@ -146,8 +155,15 @@ struct StereoMatchJob
     std::size_t queue_depth = 0;
     bool full_stereo_refresh = false;
     int grid_occupied_cells = 0;
+    double grid_entropy = 0.0;
     int quality_rejected = 0;
     bool imu_used = false;
+    int active_tracks = 0;
+    double mean_track_age = 0.0;
+    int ransac_input = 0;
+    int ransac_inliers = 0;
+    int klt_input = 0;
+    int klt_survived = 0;
 };
 
 std::deque<StereoMatchJob> stereo_job_queue;
@@ -350,6 +366,20 @@ void stereoWorkerLoop()
         const std::vector<StereoMatch> matches = stereo_matcher->match(
             job.left_image, job.right_image, job.left_pixels, job.left_normalized,
             job.feature_ids, job.header.stamp.toSec(), job.active_feature_ids);
+        int stereo_accepted = 0;
+        double epipolar_sum = 0.0;
+        double fb_sum = 0.0;
+        for (const StereoMatch &match : matches)
+        {
+            if (match.reject_code != STEREO_ACCEPTED)
+                continue;
+            stereo_accepted++;
+            epipolar_sum += match.epipolar_error;
+            fb_sum += match.fb_error;
+        }
+        const double stereo_epipolar_mean = stereo_accepted == 0 ? 0.0 :
+            epipolar_sum / stereo_accepted;
+        const double stereo_fb_mean = stereo_accepted == 0 ? 0.0 : fb_sum / stereo_accepted;
         pub_stereo_feature.publish(makeStereoDiagnosticMessage(job.header, matches));
         if (job.estimator_features)
             pub_img.publish(makeStereoEstimatorMessage(*job.estimator_features, matches));
@@ -359,7 +389,10 @@ void stereoWorkerLoop()
                            monotonicNanoseconds(), job.queue_depth,
                            static_cast<bool>(job.estimator_features), job.feature_ids.size(),
                            job.full_stereo_refresh, job.grid_occupied_cells,
-                           job.quality_rejected, job.imu_used);
+                           job.grid_entropy, job.quality_rejected, job.imu_used,
+                           job.active_tracks, job.mean_track_age, job.ransac_input,
+                           job.ransac_inliers, job.klt_input, job.klt_survived,
+                           stereo_accepted, stereo_epipolar_mean, stereo_fb_mean);
         stereo_jobs_processed++;
         ROS_INFO("stereo matcher processing costs: %f", stereo_ms);
         if (stereo_jobs_processed % 300 == 0)
@@ -488,6 +521,8 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
     bool estimator_message_published = false;
     bool predicted_keyframe = false;
     std::map<int, cv::Point2f> published_features;
+    const double active_track_age_sum = std::accumulate(
+        trackerData[0].track_cnt.begin(), trackerData[0].track_cnt.end(), 0.0);
     if (PUB_THIS_FRAME)
     {
         pub_count++;
@@ -595,8 +630,16 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         job.feature_ms = feature_ms;
         job.full_stereo_refresh = full_refresh;
         job.grid_occupied_cells = trackerData[0].grid_occupied_cells;
+        job.grid_entropy = trackerData[0].grid_entropy;
         job.quality_rejected = trackerData[0].quality_rejected_count;
         job.imu_used = imu_used;
+        job.active_tracks = static_cast<int>(job.active_feature_ids.size());
+        job.mean_track_age = job.active_feature_ids.empty() ? 0.0 :
+            active_track_age_sum / job.active_feature_ids.size();
+        job.ransac_input = trackerData[0].last_ransac_input;
+        job.ransac_inliers = trackerData[0].last_ransac_inliers;
+        job.klt_input = trackerData[0].last_klt_input;
+        job.klt_survived = trackerData[0].last_klt_survived;
         {
             std::lock_guard<std::mutex> lock(stereo_job_mutex);
             stereo_job_queue.push_back(std::move(job));
@@ -605,13 +648,21 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         }
         stereo_job_condition.notify_one();
     }
-    else if (estimator_message_published)
+    else
     {
         writeFeatureTiming(img_msg->header.stamp.toNSec(), frame_start_ns,
                            feature_end_ns, feature_ms, -1.0,
-                           monotonicNanoseconds(), 0, true, 0, false,
+                           monotonicNanoseconds(), 0, estimator_message_published, 0, false,
                            trackerData[0].grid_occupied_cells,
-                           trackerData[0].quality_rejected_count, imu_used);
+                           trackerData[0].grid_entropy,
+                           trackerData[0].quality_rejected_count, imu_used,
+                           static_cast<int>(trackerData[0].ids.size()),
+                           trackerData[0].ids.empty() ? 0.0 :
+                               active_track_age_sum / trackerData[0].ids.size(),
+                           trackerData[0].last_ransac_input,
+                           trackerData[0].last_ransac_inliers,
+                           trackerData[0].last_klt_input,
+                           trackerData[0].last_klt_survived, 0, 0.0, 0.0);
     }
     ROS_INFO("whole feature tracker processing costs: %f", feature_ms);
 }
@@ -724,7 +775,10 @@ int main(int argc, char **argv)
         benchmark_trace << "timestamp_ns,frame_start_monotonic_ns,feature_end_monotonic_ns,"
                            "feature_tracking_ms,stereo_matching_ms,publish_monotonic_ns,"
                            "stereo_queue_depth,estimator_published,stereo_candidates,"
-                           "full_stereo_refresh,grid_occupied_cells,quality_rejected,imu_prediction_used\n";
+                           "full_stereo_refresh,grid_occupied_cells,grid_entropy,quality_rejected,"
+                           "imu_prediction_used,active_tracks,mean_track_age,ransac_input,"
+                           "ransac_inliers,klt_input,klt_survived,stereo_accepted,"
+                           "stereo_epipolar_mean,stereo_fb_mean\n";
     }
 
     try

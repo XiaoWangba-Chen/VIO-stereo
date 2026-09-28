@@ -32,11 +32,13 @@ def finite(values):
 def describe(prefix, values):
     values = finite(values)
     if not values:
-        return {prefix + suffix: float("nan") for suffix in ("_mean", "_p50", "_p90", "_p95", "_max")}
+        return {prefix + suffix: float("nan") for suffix in
+                ("_mean", "_p50", "_p90", "_p95", "_p99", "_max")}
     return {prefix + "_mean": float(np.mean(values)),
             prefix + "_p50": percentile(values, 50),
             prefix + "_p90": percentile(values, 90),
             prefix + "_p95": percentile(values, 95),
+            prefix + "_p99": percentile(values, 99),
             prefix + "_max": max(values)}
 
 
@@ -103,7 +105,18 @@ def parse_final_sync(text):
 def evaluate_run(dataset, group, run_dir, is_stereo=None):
     if is_stereo is None:
         is_stereo = group == "stereo"
+    estimator_log = (run_dir / "vins_estimator.log").read_text(errors="ignore")
+    reboot_count = estimator_log.count("system reboot!")
     trajectory = read_trajectory(run_dir / "vins_result_no_loop.csv")
+    trajectory_states_total = len(trajectory)
+    trajectory_segment_start = 0
+    # A reboot starts a new local map but VINS appends it to the same output file.
+    # Comparing two coordinate systems with one SE(3) fit is invalid, so evaluate
+    # the final stable segment while reporting the reboot separately.
+    if reboot_count and len(trajectory) > 2:
+        steps = np.linalg.norm(np.diff(trajectory[:, 1:4], axis=0), axis=1)
+        trajectory_segment_start = int(np.argmax(steps)) + 1
+        trajectory = trajectory[trajectory_segment_start:]
     valid, timestamps, truth_p, truth_q = ground_truth_at(dataset, trajectory[:, 0])
     estimate_p, estimate_q = trajectory[valid, 1:4], trajectory[valid, 4:8]
     aligned_p, align_rotation, _, _ = umeyama(estimate_p, truth_p, False)
@@ -125,7 +138,14 @@ def evaluate_run(dataset, group, run_dir, is_stereo=None):
                   for front, back in joined]
     keyframe_lag = [(float(back["backend_finish_monotonic_ns"]) - float(front["frame_start_monotonic_ns"])) / 1e6
                     for front, back in joined if back["keyframe"] == "1"]
-    estimator_log = (run_dir / "vins_estimator.log").read_text(errors="ignore")
+    processing_ms = []
+    for front, back in joined:
+        stereo_ms = max(0.0, float(front["stereo_matching_ms"] or 0.0))
+        processing_ms.append(float(front["feature_tracking_ms"]) + stereo_ms +
+                             float(back["backend_total_ms"]))
+    optimized_rows = [row for row in backend_rows
+                      if row["optimization_ms"] not in (None, "") and
+                      ("ceres_iterations" not in row or int(row["ceres_iterations"] or 0) > 0)]
     tracker_log = (run_dir / "feature_tracker.log").read_text(errors="ignore")
     missing_backend = max(0, len(published) - len(backend_rows))
     startup_skipped = min(1, missing_backend)  # estimator intentionally discards its first feature message
@@ -134,6 +154,9 @@ def evaluate_run(dataset, group, run_dir, is_stereo=None):
         "run": run_dir.name,
         "success": 1,
         "states": len(estimate_p),
+        "trajectory_states_total": trajectory_states_total,
+        "trajectory_segment_start": trajectory_segment_start,
+        "trajectory_rate_hz": (len(estimate_p) - 1) / (timestamps[-1] - timestamps[0]),
         "coverage_percent": 100.0 * (timestamps[-1] - timestamps[0]) / (camera[-1] - camera[0]),
         "init_latency_s": timestamps[0] - camera[0],
         "ate_se3_rmse_m": vector_rmse(aligned_p - truth_p),
@@ -147,7 +170,7 @@ def evaluate_run(dataset, group, run_dir, is_stereo=None):
         "rpe_rotation_1s_p95_rad": percentile(rotation_rpe, 95),
         "initializations": estimator_log.count("Initialization finish!"),
         "failures": estimator_log.count("failure detection!"),
-        "reboots": estimator_log.count("system reboot!"),
+        "reboots": reboot_count,
         "feature_frames": len(feature_rows),
         "cam0_input": len(camera),
         "cam1_input": len(right_camera) if is_stereo else 0,
@@ -160,28 +183,64 @@ def evaluate_run(dataset, group, run_dir, is_stereo=None):
         "keyframe_rate_percent": 100.0 * sum(row["keyframe"] == "1" for row in backend_rows) / len(backend_rows),
         "window_size_max": max(int(row["window_states"]) for row in backend_rows),
         "stereo_queue_depth_max": max(int(row["stereo_queue_depth"]) for row in feature_rows),
+        "initialization_success": int(estimator_log.count("Initialization finish!") > 0),
     }
     metrics.update(parse_final_sync(tracker_log))
     metrics.update(describe("feature_tracking_ms", [row["feature_tracking_ms"] for row in feature_rows]))
-    metrics.update(describe("stereo_matching_ms", [row["stereo_matching_ms"] for row in feature_rows]))
+    stereo_invoked = [row["stereo_matching_ms"] for row in feature_rows
+                      if row["stereo_matching_ms"] not in (None, "") and
+                      float(row["stereo_matching_ms"]) >= 0.0]
+    stereo_per_frame = [max(0.0, float(row["stereo_matching_ms"] or -1.0))
+                        for row in feature_rows]
+    metrics.update(describe("stereo_matching_ms", stereo_per_frame))
+    metrics.update(describe("stereo_matching_invoked_ms", stereo_invoked))
     metrics.update(describe("optimization_ms", [row["optimization_ms"] for row in backend_rows]))
     metrics.update(describe("marginalization_ms", [row["marginalization_ms"] for row in backend_rows]))
     metrics.update(describe("backend_total_ms", [row["backend_total_ms"] for row in backend_rows]))
     metrics.update(describe("end_to_end_latency_ms", end_to_end))
+    metrics.update(describe("processing_capacity_fps", [1000.0 / value for value in processing_ms if value > 0.0]))
     metrics.update(describe("keyframe_backend_lag_ms", keyframe_lag))
     metrics.update(describe("imu_span_s", [row["imu_span_s"] for row in backend_rows]))
-    for column in ("stereo_candidates", "grid_occupied_cells", "quality_rejected",
-                   "imu_prediction_used"):
+    for column in ("stereo_candidates", "grid_occupied_cells", "grid_entropy",
+                   "quality_rejected", "imu_prediction_used", "stereo_accepted"):
         if feature_rows and column in feature_rows[0]:
             metrics.update(describe(column, [row[column] for row in feature_rows]))
+    published_feature_rows = [row for row in feature_rows if row["estimator_published"] == "1"]
+    for column in ("active_tracks", "mean_track_age"):
+        if published_feature_rows and column in published_feature_rows[0]:
+            metrics.update(describe(column, [row[column] for row in published_feature_rows]))
+    accepted_stereo_rows = [row for row in feature_rows
+                            if float(row.get("stereo_accepted", 0) or 0) > 0]
+    for column in ("stereo_epipolar_mean", "stereo_fb_mean"):
+        if accepted_stereo_rows and column in accepted_stereo_rows[0]:
+            metrics.update(describe(column, [row[column] for row in accepted_stereo_rows]))
     if feature_rows and "full_stereo_refresh" in feature_rows[0]:
         metrics["full_stereo_refreshes"] = sum(
             row["full_stereo_refresh"] == "1" for row in feature_rows)
+    ratio_specs = (("ransac_inlier_ratio", "ransac_inliers", "ransac_input"),
+                   ("klt_survival_ratio", "klt_survived", "klt_input"),
+                   ("stereo_acceptance_ratio", "stereo_accepted", "stereo_candidates"),
+                   ("right_participation_ratio", "stereo_candidates", "active_tracks"))
+    for name, numerator, denominator in ratio_specs:
+        source_rows = published_feature_rows if name == "ransac_inlier_ratio" else feature_rows
+        values = [float(row[numerator]) / float(row[denominator])
+                  for row in source_rows if float(row.get(denominator, 0) or 0) > 0]
+        metrics.update(describe(name, values))
     if backend_rows and "quality_pruned" in backend_rows[0]:
         metrics["quality_pruned_total"] = sum(int(row["quality_pruned"]) for row in backend_rows)
+    for column in ("optimized_features", "left_visual_residuals", "right_visual_residuals",
+                   "ceres_iterations", "ceres_initial_cost", "ceres_final_cost"):
+        if optimized_rows and column in optimized_rows[0]:
+            metrics.update(describe(column, [row[column] for row in optimized_rows]))
+    if optimized_rows and "solver_usable" in optimized_rows[0]:
+        metrics["solver_failures"] = sum(row["solver_usable"] != "1" for row in optimized_rows)
+        reductions = [(float(row["ceres_initial_cost"]) - float(row["ceres_final_cost"])) /
+                      max(abs(float(row["ceres_initial_cost"])), 1e-12)
+                      for row in optimized_rows]
+        metrics.update(describe("ceres_cost_reduction_ratio", reductions))
     metrics.update(resource_metrics(run_dir / "resources.csv"))
-    # VINS intentionally publishes only after initialization; MH_03 normally
-    # covers about 97.37% even when every post-init state is present.
+    # VINS intentionally publishes only after initialization. A post-reboot
+    # segment also has lower coverage and therefore remains an integrity failure.
     integrity = (metrics["coverage_percent"] >= 97.0 and metrics["reboots"] == 0 and
                  metrics["failures"] == 0 and metrics["dropped_frames"] == 0)
     if is_stereo:
@@ -252,21 +311,17 @@ def write_comparison(path, rows, groups):
                  "feature_tracking_ms_p50", "stereo_matching_ms_p50", "optimization_ms_p50",
                  "end_to_end_latency_ms_p95", "vins_cpu_percent_mean", "vins_rss_mib_max",
                  "keyframe_rate_percent", "imu_span_s_p95", "dropped_frames")
-    medians = {mode: {key: percentile([row[key] for row in rows if row["mode"] == mode], 50)
-                      for key in important} for mode in groups}
-    first, second = groups
-    lines = [f"# MH_03_medium {first}/{second} comparison", "",
-             f"| Metric | {first} median (IQR) | {second} median (IQR) | Difference | Change |",
-             "|---|---:|---:|---:|---:|"]
-    for key in important:
-        baseline, candidate = medians[first][key], medians[second][key]
-        first_values = [row[key] for row in rows if row["mode"] == first]
-        second_values = [row[key] for row in rows if row["mode"] == second]
-        first_iqr = percentile(first_values, 75) - percentile(first_values, 25)
-        second_iqr = percentile(second_values, 75) - percentile(second_values, 25)
-        change = 100.0 * (candidate - baseline) / abs(baseline) if baseline else float("nan")
-        lines.append(f"| {key} | {baseline:.6g} ({first_iqr:.3g}) | "
-                     f"{candidate:.6g} ({second_iqr:.3g}) | {candidate-baseline:+.6g} | {change:+.2f}% |")
+    lines = ["# Stereo frontend comparison", "",
+             "| Group | " + " | ".join(important) + " |",
+             "|---|" + "---:|" * len(important)]
+    for group in groups:
+        cells = []
+        for key in important:
+            values = [row[key] for row in rows if row["mode"] == group]
+            median = percentile(values, 50)
+            iqr = percentile(values, 75) - percentile(values, 25)
+            cells.append(f"{median:.6g} ({iqr:.3g})")
+        lines.append(f"| {group} | " + " | ".join(cells) + " |")
     lines += ["", "## Per-run accuracy", "",
               "| Group | Run | ATE SE(3) RMSE [m] | RPE trans. RMSE [m] | RPE rot. RMSE [rad] | Sim(3) scale | Integrity |",
               "|---|---|---:|---:|---:|---:|---:|"]
@@ -274,7 +329,7 @@ def write_comparison(path, rows, groups):
         lines.append(f"| {row['mode']} | {row['run']} | {row['ate_se3_rmse_m']:.6g} | "
                      f"{row['rpe_translation_1s_rmse_m']:.6g} | {row['rpe_rotation_1s_rmse_rad']:.6g} | "
                      f"{row['sim3_scale']:.6g} | {row['integrity_pass']} |")
-    if groups == ("baseline", "weighted"):
+    if tuple(groups) == ("baseline", "weighted"):
         lines += ["", "## Conclusion", "", f"**{classify_conclusion(rows, groups)}** on MH_03_medium.",
                   "This is a single-sequence empirical result and is not a claim of general improvement."]
     lines += ["", "Integrity: %d/%d runs passed; real-time reference (P95 <= 100 ms): %d/%d runs passed." %
@@ -342,7 +397,9 @@ def plot_results(output, rows, trajectories, groups):
             back = dict_rows(run_dir / "backend_timing.csv")
             published = {row["timestamp_ns"]: row for row in front if row["estimator_published"] == "1"}
             backend = {row["timestamp_ns"]: row for row in back}
-            for name in timing_names[:2]: values[mode][name] += finite(row[name] for row in front)
+            values[mode]["feature_tracking_ms"] += finite(row["feature_tracking_ms"] for row in front)
+            values[mode]["stereo_matching_ms"] += [
+                max(0.0, float(row["stereo_matching_ms"] or -1.0)) for row in front]
             for name in timing_names[2:5]: values[mode][name] += finite(row[name] for row in back)
             values[mode]["end_to_end_latency_ms"] += [
                 (float(backend[stamp]["backend_finish_monotonic_ns"]) -
@@ -361,7 +418,7 @@ def main():
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--dataset", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--groups", nargs=2, default=("mono", "stereo"))
+    parser.add_argument("--groups", nargs="+", default=("mono", "stereo"))
     parser.add_argument("--all-stereo", action="store_true")
     args = parser.parse_args()
     repo = args.repo.resolve()

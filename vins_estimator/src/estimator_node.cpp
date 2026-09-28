@@ -422,7 +422,10 @@ void process()
                 benchmark_trace << ',' << (timing.keyframe ? 1 : 0) << ','
                                 << timing.window_states << ',' << measurement.first.size() << ','
                                 << std::max(0.0, predicted_time_snapshot - img_msg->header.stamp.toSec()) << ','
-                                << timing.quality_pruned
+                                << timing.quality_pruned << ',' << timing.optimized_features << ','
+                                << timing.left_visual_residuals << ',' << timing.right_visual_residuals << ','
+                                << timing.ceres_iterations << ',' << timing.ceres_initial_cost << ','
+                                << timing.ceres_final_cost << ',' << (timing.solver_usable ? 1 : 0)
                                 << '\n';
                 benchmark_trace.flush();
             }
@@ -461,7 +464,9 @@ int main(int argc, char **argv)
         benchmark_trace.open(std::string(benchmark_dir) + "/backend_timing.csv");
         benchmark_trace << "timestamp_ns,backend_start_monotonic_ns,backend_finish_monotonic_ns,"
                            "backend_total_ms,optimization_ms,marginalization_ms,keyframe,"
-                           "window_states,imu_samples,imu_span_s,quality_pruned\n";
+                           "window_states,imu_samples,imu_span_s,quality_pruned,optimized_features,"
+                           "left_visual_residuals,right_visual_residuals,ceres_iterations,"
+                           "ceres_initial_cost,ceres_final_cost,solver_usable\n";
     }
     try
     {

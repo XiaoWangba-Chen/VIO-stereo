@@ -67,7 +67,12 @@ class FeatureTracker
     double cur_time;
     double prev_time;
     int grid_occupied_cells = 0;
+    double grid_entropy = 0.0;
     int quality_rejected_count = 0;
+    int last_ransac_input = 0;
+    int last_ransac_inliers = 0;
+    int last_klt_input = 0;
+    int last_klt_survived = 0;
 
     static int n_id;
 };

@@ -1220,6 +1220,13 @@ void Estimator::optimization()
     TicToc t_solver;
     ceres::Solver::Summary summary;
     ceres::Solve(options, &problem, &summary);
+    benchmark_timing.optimized_features = feature_index + 1;
+    benchmark_timing.left_visual_residuals = f_m_cnt;
+    benchmark_timing.right_visual_residuals = right_f_m_cnt;
+    benchmark_timing.ceres_iterations = static_cast<int>(summary.iterations.size());
+    benchmark_timing.ceres_initial_cost = summary.initial_cost;
+    benchmark_timing.ceres_final_cost = summary.final_cost;
+    benchmark_timing.solver_usable = summary.IsSolutionUsable();
     //cout << summary.BriefReport() << endl;
     ROS_DEBUG("Iterations : %d", static_cast<int>(summary.iterations.size()));
     ROS_DEBUG("solver costs: %f", t_solver.toc());

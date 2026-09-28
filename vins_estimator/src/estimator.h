@@ -38,6 +38,13 @@ class Estimator
         bool keyframe = false;
         int window_states = 0;
         int quality_pruned = 0;
+        int optimized_features = 0;
+        int left_visual_residuals = 0;
+        int right_visual_residuals = 0;
+        int ceres_iterations = 0;
+        double ceres_initial_cost = 0.0;
+        double ceres_final_cost = 0.0;
+        bool solver_usable = true;
     };
 
     Estimator();

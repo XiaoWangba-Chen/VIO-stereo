@@ -101,6 +101,17 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.assertEqual(order.count("nec"), 3)
         self.assertEqual(order[:4], ["baseline", "nec", "nec", "baseline"])
 
+    def test_progressive_ablation_order_is_balanced_and_counterbalanced(self):
+        groups = ("baseline", "grid", "on_demand", "imu")
+        order = RUNNER.progressive_ablation_order(groups, 3)
+        self.assertTrue(all(order.count(group) == 3 for group in groups))
+        self.assertEqual(order[:8], list(groups) + list(reversed(groups)))
+
+    def test_describe_includes_p99(self):
+        result = EVALUATOR.describe("latency", range(1, 101))
+        self.assertIn("latency_p99", result)
+        self.assertAlmostEqual(result["latency_p99"], 99.01)
+
     def test_ablation_summary_contains_iqr(self):
         rows = [{"mode": mode, "run": f"run_{index}", "metric": value}
                 for mode, values in (("baseline", (1.0, 2.0, 3.0)),
@@ -118,6 +129,10 @@ class BenchmarkMetricsTest(unittest.TestCase):
             RUNNER.make_tree_user_writable(root)
             self.assertEqual(root.stat().st_mode & 0o777, 0o777)
             self.assertEqual(child.stat().st_mode & 0o777, 0o666)
+
+    def test_progressive_runs_keep_resets_as_measured_outcomes(self):
+        source = Path(RUNNER.__file__).read_text()
+        self.assertNotIn('raise RuntimeError("estimator rebooted")', source)
 
 
 if __name__ == "__main__":

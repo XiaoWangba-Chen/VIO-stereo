@@ -101,6 +101,18 @@ void FeatureTracker::setMask()
     }
     grid_occupied_cells = std::count_if(cell_counts.begin(), cell_counts.end(),
                                         [](int count) { return count > 0; });
+    grid_entropy = 0.0;
+    if (!forw_pts.empty() && cell_counts.size() > 1)
+    {
+        for (const int count : cell_counts)
+        {
+            if (count == 0)
+                continue;
+            const double probability = static_cast<double>(count) / forw_pts.size();
+            grid_entropy -= probability * std::log(probability);
+        }
+        grid_entropy /= std::log(static_cast<double>(cell_counts.size()));
+    }
 }
 
 void FeatureTracker::addPoints()
@@ -183,6 +195,8 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
     }
 
     forw_pts.clear();
+    last_klt_input = static_cast<int>(cur_pts.size());
+    last_klt_survived = 0;
 
     if (cur_pts.size() > 0)
     {
@@ -225,6 +239,7 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
         reduceVector(track_errors, status);
         if (!corner_scores.empty())
             reduceVector(corner_scores, status);
+        last_klt_survived = static_cast<int>(forw_pts.size());
         ROS_DEBUG("temporal optical flow costs: %fms", t_o.toc());
     }
 
@@ -275,6 +290,8 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
 
 void FeatureTracker::rejectWithF()
 {
+    last_ransac_input = 0;
+    last_ransac_inliers = 0;
     if (forw_pts.size() >= 8)
     {
         ROS_DEBUG("FM ransac begins");
@@ -315,6 +332,8 @@ void FeatureTracker::rejectWithF()
         // status 为 1，光流误匹配或不符合该运动模型的点 status 为 0。
         cv::findFundamentalMat(un_cur_pts, un_forw_pts, cv::FM_RANSAC, F_THRESHOLD, 0.99, status);
         int size_a = cur_pts.size();
+        last_ransac_input = size_a;
+        last_ransac_inliers = static_cast<int>(std::count(status.begin(), status.end(), uchar(1)));
         reduceVector(prev_pts, status);
         reduceVector(cur_pts, status);
         reduceVector(forw_pts, status);

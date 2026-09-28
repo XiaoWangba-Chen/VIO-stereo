@@ -128,6 +128,14 @@ def ablation_order(runs, treatment="weighted"):
     return order
 
 
+def progressive_ablation_order(groups, runs):
+    """Counterbalance thermal/order effects while preserving equal group counts."""
+    order = []
+    for repetition in range(runs):
+        order.extend(groups if repetition % 2 == 0 else tuple(reversed(groups)))
+    return order
+
+
 def descendants(pid):
     result, pending = set(), [pid]
     while pending:
@@ -276,9 +284,6 @@ def run_once(repo, dataset, mode, run_dir, port, config_overrides=None):
             raise RuntimeError("trajectory was not produced or backend did not drain")
         if any(processes[name].poll() is not None for name in ("feature_tracker", "vins_estimator")):
             raise RuntimeError("a VINS node exited before shutdown")
-        estimator_log = (run_dir / "vins_estimator.log").read_text(errors="ignore")
-        if "system reboot!" in estimator_log:
-            raise RuntimeError("estimator rebooted")
         status.update(success=True, reason="complete")
     except Exception as error:
         status["reason"] = str(error)
@@ -316,6 +321,8 @@ def main():
                         help="compare stereo initialization with NEC disabled and enabled")
     parser.add_argument("--stereo-lite-ablation", action="store_true",
                         help="compare full-stereo frontend with the lightweight frontend")
+    parser.add_argument("--stereo-lite-progressive-ablation", action="store_true",
+                        help="run baseline, Grid/quality, on-demand stereo, and IMU-KLT groups")
     parser.add_argument("--skip-evaluation", action="store_true",
                         help="collect runs without plotting (evaluate later on another host)")
     parser.add_argument("--validate-only", action="store_true")
@@ -333,12 +340,26 @@ def main():
     if args.runs <= 0 or args.max_attempts_per_mode < args.runs:
         raise SystemExit("--runs must be positive and max attempts must be at least runs")
     selected_ablations = sum((args.stereo_geometry_ablation, args.stereo_nec_ablation,
-                              args.stereo_lite_ablation))
+                              args.stereo_lite_ablation, args.stereo_lite_progressive_ablation))
     if selected_ablations > 1:
         raise SystemExit("select only one stereo ablation")
     output.mkdir(parents=True, exist_ok=True)
     snapshot_metadata(repo, dataset, output)
-    if args.stereo_geometry_ablation:
+    if args.stereo_lite_progressive_ablation:
+        groups = ("baseline", "grid", "on_demand", "imu")
+        desired_order = progressive_ablation_order(groups, args.runs)
+        group_modes = {group: "stereo" for group in groups}
+        group_overrides = {
+            "baseline": {"feature_grid_enable": "0", "feature_quality_pruning": "0",
+                         "stereo_match_policy": '"all"', "imu_guided_klt": "0"},
+            "grid": {"feature_grid_enable": "1", "feature_quality_pruning": "1",
+                     "stereo_match_policy": '"all"', "imu_guided_klt": "0"},
+            "on_demand": {"feature_grid_enable": "1", "feature_quality_pruning": "1",
+                          "stereo_match_policy": '"on_demand"', "imu_guided_klt": "0"},
+            "imu": {"feature_grid_enable": "1", "feature_quality_pruning": "1",
+                    "stereo_match_policy": '"on_demand"', "imu_guided_klt": "1"},
+        }
+    elif args.stereo_geometry_ablation:
         groups = ("baseline", "weighted")
         desired_order = ablation_order(args.runs)
         group_modes = {group: "stereo" for group in groups}
@@ -398,12 +419,14 @@ def main():
     if args.skip_evaluation:
         print("run collection complete; skipping evaluation")
     elif (args.stereo_geometry_ablation or args.stereo_nec_ablation or
-          args.stereo_lite_ablation or set(groups) == {"mono", "stereo"}):
+          args.stereo_lite_ablation or args.stereo_lite_progressive_ablation or
+          set(groups) == {"mono", "stereo"}):
         evaluator = repo / "tools/evaluate_euroc_benchmark.py"
         command = [sys.executable, str(evaluator), "--repo", str(repo),
                    "--dataset", str(dataset), "--output", str(output),
                    "--groups", *groups]
-        if args.stereo_geometry_ablation or args.stereo_nec_ablation or args.stereo_lite_ablation:
+        if (args.stereo_geometry_ablation or args.stereo_nec_ablation or
+                args.stereo_lite_ablation or args.stereo_lite_progressive_ablation):
             command.append("--all-stereo")
         subprocess.run(command, check=True)
     else:
