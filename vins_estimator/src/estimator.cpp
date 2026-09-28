@@ -36,6 +36,14 @@ bool validRightObservation(const FeaturePerFrame &observation)
            STEREO_EPIPOLAR_THRESHOLD;
 }
 
+double stereoResidualSqrtWeight(const FeaturePerFrame &observation)
+{
+    if (!STEREO_USE_GEOMETRY_WEIGHT)
+        return 1.0;
+    const double disparity = std::abs(observation.uv.x() - observation.right_uv.x());
+    return stereoGeometrySqrtWeight(disparity, STEREO_REFERENCE_DISPARITY);
+}
+
 bool reprojectionErrorPixels(const Vector3d &anchor_point,
                              const Vector3d &observation,
                              double inverse_depth,
@@ -79,6 +87,35 @@ double medianError(vector<double> errors)
     const std::size_t middle = errors.size() / 2;
     std::nth_element(errors.begin(), errors.begin() + middle, errors.end());
     return errors[middle];
+}
+
+bool stereoDepthPrior(const FeaturePerId &feature, double &inverse_depth,
+                      double &sqrt_information)
+{
+    if (!STEREO_USE_DEPTH_PRIOR || feature.feature_per_frame.empty() ||
+        !validRightObservation(feature.feature_per_frame.front()))
+        return false;
+
+    const FeaturePerFrame &anchor = feature.feature_per_frame.front();
+    const double depth = anchor.stereo_depth;
+    const double epipolar_error = std::abs(anchor.uv.y() - anchor.right_uv.y());
+    const double normalized_epipolar_error =
+        epipolar_error / STEREO_EPIPOLAR_THRESHOLD;
+    const double observation_confidence = std::max(
+        0.0, 1.0 - normalized_epipolar_error * normalized_epipolar_error);
+    const double baseline = (TIC[1] - TIC[0]).norm();
+    if (!std::isfinite(depth) || depth <= 0.0 || !std::isfinite(baseline) ||
+        baseline <= 0.0 || STEREO_DEPTH_PRIOR_WEIGHT <= 0.0 ||
+        observation_confidence <= 0.0)
+        return false;
+
+    // rho = disparity / (focal_length * baseline), therefore pixel disparity
+    // noise propagates to sigma_rho = sigma_px / (focal_length * baseline).
+    inverse_depth = 1.0 / depth;
+    sqrt_information = std::sqrt(STEREO_DEPTH_PRIOR_WEIGHT *
+                                 observation_confidence) *
+                       FOCAL_LENGTH * baseline / STEREO_DEPTH_PRIOR_SIGMA_PX;
+    return std::isfinite(sqrt_information) && sqrt_information > 0.0;
 }
 }
 
@@ -1039,6 +1076,7 @@ void Estimator::optimization()
     }
     int f_m_cnt = 0;
     int right_f_m_cnt = 0;
+    int depth_prior_count = 0;
     int rejected_right_observations = 0;
     int feature_index = -1;
     for (auto &it_per_id : f_manager.feature)
@@ -1048,6 +1086,17 @@ void Estimator::optimization()
             continue;
  
         ++feature_index;
+
+        double measured_inverse_depth = 0.0;
+        double prior_sqrt_information = 0.0;
+        if (stereoDepthPrior(it_per_id, measured_inverse_depth,
+                             prior_sqrt_information))
+        {
+            InverseDepthPriorFactor *f = new InverseDepthPriorFactor(
+                measured_inverse_depth, prior_sqrt_information);
+            problem.AddResidualBlock(f, loss_function, para_Feature[feature_index]);
+            ++depth_prior_count;
+        }
 
         int imu_i = it_per_id.start_frame, imu_j = imu_i - 1;
         
@@ -1071,17 +1120,20 @@ void Estimator::optimization()
             }
             if (STEREO_USE_RIGHT_FACTORS && right_geometry_valid)
             {
+                const double stereo_sqrt_weight = stereoResidualSqrtWeight(it_per_frame);
                 if (imu_i == imu_j)
                 {
                     ProjectionOneFrameTwoCamFactor *f =
-                        new ProjectionOneFrameTwoCamFactor(pts_i, it_per_frame.right_point);
+                        new ProjectionOneFrameTwoCamFactor(
+                            pts_i, it_per_frame.right_point, stereo_sqrt_weight);
                     problem.AddResidualBlock(f, loss_function, para_Ex_Pose[0], para_Ex_Pose[1],
                                              para_Feature[feature_index]);
                 }
                 else
                 {
                     ProjectionTwoFrameTwoCamFactor *f =
-                        new ProjectionTwoFrameTwoCamFactor(pts_i, it_per_frame.right_point);
+                        new ProjectionTwoFrameTwoCamFactor(
+                            pts_i, it_per_frame.right_point, stereo_sqrt_weight);
                     problem.AddResidualBlock(f, loss_function, para_Pose[imu_i], para_Pose[imu_j],
                                              para_Ex_Pose[0], para_Ex_Pose[1],
                                              para_Feature[feature_index]);
@@ -1112,6 +1164,8 @@ void Estimator::optimization()
     ROS_DEBUG("visual measurement count: %d", f_m_cnt);
     if (STEREO_USE_RIGHT_FACTORS)
         ROS_INFO_THROTTLE(5.0, "right visual measurement count: %d", right_f_m_cnt);
+    if (STEREO_USE_DEPTH_PRIOR)
+        ROS_INFO_THROTTLE(5.0, "stereo inverse-depth prior count: %d", depth_prior_count);
     ROS_DEBUG("prepare for ceres: %f", t_prepare.toc());
 
     if(relocalization_info)
@@ -1292,6 +1346,19 @@ void Estimator::optimization()
                 if (imu_i != 0)
                     continue;
 
+                double measured_inverse_depth = 0.0;
+                double prior_sqrt_information = 0.0;
+                if (stereoDepthPrior(it_per_id, measured_inverse_depth,
+                                     prior_sqrt_information))
+                {
+                    InverseDepthPriorFactor *f = new InverseDepthPriorFactor(
+                        measured_inverse_depth, prior_sqrt_information);
+                    ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
+                        f, loss_function, vector<double *>{para_Feature[feature_index]},
+                        vector<int>{0});
+                    marginalization_info->addResidualBlockInfo(residual_block_info);
+                }
+
                 Vector3d pts_i = it_per_id.feature_per_frame[0].point;
 
                 for (auto &it_per_frame : it_per_id.feature_per_frame)
@@ -1299,10 +1366,12 @@ void Estimator::optimization()
                     imu_j++;
                     if (STEREO_USE_RIGHT_FACTORS && validRightObservation(it_per_frame))
                     {
+                        const double stereo_sqrt_weight = stereoResidualSqrtWeight(it_per_frame);
                         if (imu_i == imu_j)
                         {
                             ProjectionOneFrameTwoCamFactor *f =
-                                new ProjectionOneFrameTwoCamFactor(pts_i, it_per_frame.right_point);
+                                new ProjectionOneFrameTwoCamFactor(
+                                    pts_i, it_per_frame.right_point, stereo_sqrt_weight);
                             ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
                                 f, loss_function,
                                 vector<double *>{para_Ex_Pose[0], para_Ex_Pose[1], para_Feature[feature_index]},
@@ -1312,7 +1381,8 @@ void Estimator::optimization()
                         else
                         {
                             ProjectionTwoFrameTwoCamFactor *f =
-                                new ProjectionTwoFrameTwoCamFactor(pts_i, it_per_frame.right_point);
+                                new ProjectionTwoFrameTwoCamFactor(
+                                    pts_i, it_per_frame.right_point, stereo_sqrt_weight);
                             ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
                                 f, loss_function,
                                 vector<double *>{para_Pose[imu_i], para_Pose[imu_j],

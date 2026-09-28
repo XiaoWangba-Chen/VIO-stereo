@@ -56,3 +56,7 @@ stereo_track: 0
 stereo_use_depth_init: 0
 stereo_use_metric_init: 0
 stereo_use_right_factors: 0
+stereo_use_geometry_weight: 0
+stereo_reference_disparity: 10.0
+stereo_use_depth_prior: 0
+stereo_use_nec_bias: 0

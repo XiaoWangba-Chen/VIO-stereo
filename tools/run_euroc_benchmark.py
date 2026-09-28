@@ -74,12 +74,29 @@ def snapshot_metadata(repo, dataset, output):
         pass
 
 
-def materialize_config(source, destination, run_dir):
+def make_tree_user_writable(root):
+    """Allow a host user to evaluate outputs collected by a root Docker process."""
+    for path in [root, *root.rglob("*")]:
+        try:
+            path.chmod(0o777 if path.is_dir() else 0o666)
+        except OSError:
+            pass
+
+
+def materialize_config(source, destination, run_dir, overrides=None):
+    overrides = overrides or {}
     text = source.read_text()
     lines = []
     replaced = False
+    applied = set()
     for line in text.splitlines():
-        if line.lstrip().startswith("output_path:"):
+        stripped = line.lstrip()
+        key = stripped.split(":", 1)[0] if ":" in stripped else None
+        if key in overrides:
+            value = overrides[key]
+            lines.append(f'{key}: {value}')
+            applied.add(key)
+        elif stripped.startswith("output_path:"):
             lines.append('output_path: "' + str(run_dir.resolve()) + '/"')
             replaced = True
         elif line.lstrip().startswith(("cam0_calib:", "cam1_calib:")):
@@ -93,7 +110,22 @@ def materialize_config(source, destination, run_dir):
             lines.append(line)
     if not replaced:
         raise RuntimeError("configuration has no output_path: " + str(source))
+    missing = set(overrides) - applied
+    if missing:
+        raise RuntimeError("configuration has no keys for overrides: " + ", ".join(sorted(missing)))
     destination.write_text("\n".join(lines) + "\n")
+
+
+def ablation_order(runs, treatment="weighted"):
+    pair = ("baseline", treatment, treatment, "baseline")
+    order = []
+    counts = {"baseline": 0, treatment: 0}
+    while any(counts[group] < runs for group in counts):
+        for group in pair:
+            if counts[group] < runs:
+                order.append(group)
+                counts[group] += 1
+    return order
 
 
 def descendants(pid):
@@ -201,11 +233,11 @@ def wait_for_stable_file(path, timeout=15.0, stable_for=2.0):
     return False
 
 
-def run_once(repo, dataset, mode, run_dir, port):
+def run_once(repo, dataset, mode, run_dir, port, config_overrides=None):
     run_dir.mkdir(parents=True)
     config_source = repo / "config/euroc" / ("euroc_stereo_eval.yaml" if mode == "stereo" else "euroc_mono_eval.yaml")
     config = run_dir / "config.yaml"
-    materialize_config(config_source, config, run_dir)
+    materialize_config(config_source, config, run_dir, config_overrides)
     env = os.environ.copy()
     env["ROS_MASTER_URI"] = "http://127.0.0.1:%d" % port
     env["ROS_HOME"] = str((run_dir / "ros_home").resolve())
@@ -275,6 +307,15 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--max-attempts-per-mode", type=int, default=6)
     parser.add_argument("--ros-port", type=int, default=11341)
+    parser.add_argument("--modes", nargs="+", choices=("mono", "stereo"),
+                        default=("mono", "stereo"),
+                        help="benchmark modes to run; use --modes stereo for a stereo-only ablation")
+    parser.add_argument("--stereo-geometry-ablation", action="store_true",
+                        help="compare stereo baseline and disparity-weighted groups")
+    parser.add_argument("--stereo-nec-ablation", action="store_true",
+                        help="compare stereo initialization with NEC disabled and enabled")
+    parser.add_argument("--skip-evaluation", action="store_true",
+                        help="collect runs without plotting (evaluate later on another host)")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
     repo = args.repo.resolve()
@@ -289,34 +330,69 @@ def main():
         return
     if args.runs <= 0 or args.max_attempts_per_mode < args.runs:
         raise SystemExit("--runs must be positive and max attempts must be at least runs")
+    if args.stereo_geometry_ablation and args.stereo_nec_ablation:
+        raise SystemExit("select only one stereo ablation")
     output.mkdir(parents=True, exist_ok=True)
     snapshot_metadata(repo, dataset, output)
-    desired_order = list(ORDER if args.runs == 3 else
-                         [mode for _ in range(args.runs) for mode in ("mono", "stereo")])
-    successes = {"mono": 0, "stereo": 0}
-    attempts = {"mono": 0, "stereo": 0}
+    if args.stereo_geometry_ablation:
+        groups = ("baseline", "weighted")
+        desired_order = ablation_order(args.runs)
+        group_modes = {group: "stereo" for group in groups}
+        group_overrides = {
+            "baseline": {"stereo_use_geometry_weight": "0", "stereo_use_depth_prior": "0"},
+            "weighted": {"stereo_use_geometry_weight": "1", "stereo_reference_disparity": "10.0",
+                         "stereo_use_depth_prior": "0"},
+        }
+    elif args.stereo_nec_ablation:
+        groups = ("baseline", "nec")
+        desired_order = ablation_order(args.runs, "nec")
+        group_modes = {group: "stereo" for group in groups}
+        group_overrides = {
+            "baseline": {"stereo_use_nec_bias": "0"},
+            "nec": {"stereo_use_nec_bias": "1"},
+        }
+    else:
+        groups = tuple(dict.fromkeys(args.modes))
+        desired_order = list(ORDER if args.runs == 3 and groups == ("mono", "stereo") else
+                             [mode for _ in range(args.runs) for mode in groups])
+        group_modes = {group: group for group in groups}
+        group_overrides = {group: {} for group in groups}
+    successes = {group: 0 for group in groups}
+    attempts = {group: 0 for group in groups}
     queue = desired_order[:]
     while queue:
-        mode = queue.pop(0)
-        if successes[mode] >= args.runs:
+        group = queue.pop(0)
+        mode = group_modes[group]
+        if successes[group] >= args.runs:
             continue
-        attempts[mode] += 1
-        if attempts[mode] > args.max_attempts_per_mode:
-            raise SystemExit("too many failed %s attempts" % mode)
-        temporary = output / mode / ("attempt_%02d" % attempts[mode])
-        print("[%s] attempt %d" % (mode, attempts[mode]), flush=True)
-        if run_once(repo, dataset, mode, temporary, args.ros_port + attempts[mode] + (0 if mode == "mono" else 20)):
-            successes[mode] += 1
-            final = output / mode / ("run_%d" % successes[mode])
+        attempts[group] += 1
+        if attempts[group] > args.max_attempts_per_mode:
+            raise SystemExit("too many failed %s attempts" % group)
+        temporary = output / group / ("attempt_%02d" % attempts[group])
+        print("[%s] attempt %d" % (group, attempts[group]), flush=True)
+        port = args.ros_port + attempts[group] + 20 * list(groups).index(group)
+        if run_once(repo, dataset, mode, temporary, port, group_overrides[group]):
+            successes[group] += 1
+            final = output / group / ("run_%d" % successes[group])
             temporary.rename(final)
         else:
-            failed = output / mode / "failed_attempts"
+            failed = output / group / "failed_attempts"
             failed.mkdir(exist_ok=True)
             temporary.rename(failed / temporary.name)
-            queue.append(mode)
-    evaluator = repo / "tools/evaluate_euroc_benchmark.py"
-    subprocess.run([sys.executable, str(evaluator), "--repo", str(repo),
-                    "--dataset", str(dataset), "--output", str(output)], check=True)
+            queue.append(group)
+    make_tree_user_writable(output)
+    if args.skip_evaluation:
+        print("run collection complete; skipping evaluation")
+    elif args.stereo_geometry_ablation or args.stereo_nec_ablation or set(groups) == {"mono", "stereo"}:
+        evaluator = repo / "tools/evaluate_euroc_benchmark.py"
+        command = [sys.executable, str(evaluator), "--repo", str(repo),
+                   "--dataset", str(dataset), "--output", str(output),
+                   "--groups", *groups]
+        if args.stereo_geometry_ablation or args.stereo_nec_ablation:
+            command.append("--all-stereo")
+        subprocess.run(command, check=True)
+    else:
+        print("single-mode run complete; skipping mono/stereo comparison report")
 
 
 if __name__ == "__main__":

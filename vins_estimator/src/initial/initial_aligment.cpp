@@ -1,4 +1,5 @@
 #include "initial_alignment.h"
+#include "stereo_nec_bias.h"
 
 void solveGyroscopeBias(map<double, ImageFrame> &all_image_frame, Vector3d* Bgs)
 {
@@ -379,6 +380,63 @@ bool MetricVisualIMUAlignment(map<double, ImageFrame> &all_image_frame,
     {
         failure_reason = "metric initialization window has fewer than two frames";
         return false;
+    }
+    if (STEREO_USE_NEC_BIAS)
+    {
+        vector<StereoNecFrame> nec_frames;
+        nec_frames.reserve(all_image_frame.size());
+        for (auto frame = all_image_frame.begin(); frame != all_image_frame.end(); ++frame)
+        {
+            StereoNecFrame nec_frame;
+            for (const auto &id_observation : frame->second.points)
+                if (id_observation.second.has_left)
+                    nec_frame.left_bearings.emplace(id_observation.first,
+                                                    id_observation.second.left.point);
+            if (frame->second.pre_integration)
+            {
+                nec_frame.delta_q_from_previous = frame->second.pre_integration->delta_q;
+                nec_frame.rotation_bias_jacobian =
+                    frame->second.pre_integration->jacobian.block<3, 3>(O_R, O_BG);
+                nec_frame.linearized_bg = frame->second.pre_integration->linearized_bg;
+                nec_frame.integration_dt = frame->second.pre_integration->sum_dt;
+            }
+            nec_frames.push_back(nec_frame);
+        }
+        StereoNecOptions options;
+        options.max_frames = STEREO_NEC_MAX_FRAMES;
+        options.min_tracks_per_pair = STEREO_NEC_MIN_TRACKS_PER_PAIR;
+        options.min_parallax_px = STEREO_NEC_MIN_PARALLAX_PX;
+        options.focal_length = FOCAL_LENGTH;
+        options.max_bias_norm = STEREO_NEC_MAX_BIAS_NORM;
+        options.max_iterations = STEREO_NEC_MAX_ITERATIONS;
+        StereoNecStats stats;
+        string nec_failure;
+        if (solveStereoNecGyroscopeBias(nec_frames, RIC[0], initial_bg, options,
+                                        solved_bg, stats, nec_failure))
+        {
+            ROS_INFO_STREAM("stereo NEC bias " << solved_bg.transpose()
+                            << ", frames=" << stats.selected_frames
+                            << ", pairs=" << stats.valid_pairs
+                            << ", tracks=" << stats.accepted_tracks
+                            << ", cost=" << stats.initial_cost << "->" << stats.final_cost
+                            << ", time_ms=" << stats.solve_time_ms);
+            for (auto &timestamp_frame : all_image_frame)
+                if (timestamp_frame.second.pre_integration)
+                    timestamp_frame.second.pre_integration->repropagate(Vector3d::Zero(), solved_bg);
+            string nec_alignment_failure;
+            if (solveMetricLinearSystem(all_image_frame, g, x, nec_alignment_failure))
+                return true;
+            ROS_WARN("stereo NEC alignment failed (%s); falling back to visual-rotation bias",
+                     nec_alignment_failure.c_str());
+            for (auto &timestamp_frame : all_image_frame)
+                if (timestamp_frame.second.pre_integration)
+                    timestamp_frame.second.pre_integration->repropagate(Vector3d::Zero(), initial_bg);
+        }
+        else
+        {
+            ROS_WARN("stereo NEC bias unavailable (%s); falling back to visual-rotation bias",
+                     nec_failure.c_str());
+        }
     }
     if (!solveMetricGyroscopeBias(all_image_frame, initial_bg, solved_bg, failure_reason))
         return false;

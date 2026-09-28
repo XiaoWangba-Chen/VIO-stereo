@@ -43,6 +43,7 @@ bool init_feature = 0;
 bool init_imu = 1;
 double last_imu_t = 0;
 std::ofstream benchmark_trace;
+bool measurement_process_stopping = false;
 
 int64_t monotonicNanoseconds()
 {
@@ -225,8 +226,11 @@ void process()
         std::unique_lock<std::mutex> lk(m_buf);
         con.wait(lk, [&]
                  {
-            return (measurements = getMeasurements()).size() != 0;
+            return measurement_process_stopping ||
+                   (measurements = getMeasurements()).size() != 0;
                  });
+        if (measurement_process_stopping && measurements.empty())
+            break;
         lk.unlock();
         m_estimator.lock();
         for (auto &measurement : measurements)
@@ -468,6 +472,13 @@ int main(int argc, char **argv)
 
     std::thread measurement_process{process};
     ros::spin();
+
+    {
+        std::lock_guard<std::mutex> lock(m_buf);
+        measurement_process_stopping = true;
+    }
+    con.notify_one();
+    measurement_process.join();
 
     return 0;
 }

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <limits>
 #include <vector>
 
 #include "../src/factor/projection_factor.h"
@@ -56,6 +57,42 @@ TEST(ProjectionStereoFactor, IdealGeometryHasZeroResidual)
     const std::vector<const double *> parameters = {
         extrinsic0.data(), extrinsic1.data(), &inverse_depth};
     EXPECT_LT(evaluate(factor, parameters).norm(), 1e-12);
+}
+
+TEST(ProjectionStereoFactor, GeometryWeightUsesDisparityRatio)
+{
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(10.0, 10.0), 1.0);
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(50.0, 10.0), 1.0);
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(2.0, 10.0), 0.2);
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(0.0, 10.0), 0.0);
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(
+                         std::numeric_limits<double>::quiet_NaN(), 10.0), 0.0);
+    EXPECT_DOUBLE_EQ(stereoGeometrySqrtWeight(2.0, 0.0), 0.0);
+}
+
+TEST(ProjectionStereoFactor, WeightScalesResidualAndJacobians)
+{
+    ProjectionFactor::sqrt_info.setIdentity();
+    Pose extrinsic0 = makePose();
+    Pose extrinsic1 = makePose(Eigen::Vector3d(0.1, 0.0, 0.0));
+    double inverse_depth = 0.5;
+    const Eigen::Vector3d left(0.1, -0.05, 1.0);
+    const Eigen::Vector3d right(0.06, -0.04, 1.0);
+    ProjectionOneFrameTwoCamFactor full(left, right);
+    ProjectionOneFrameTwoCamFactor weighted(left, right, 0.2);
+    const std::vector<const double *> parameters = {
+        extrinsic0.data(), extrinsic1.data(), &inverse_depth};
+    double full_residual[2], weighted_residual[2];
+    double full_depth_jacobian[2], weighted_depth_jacobian[2];
+    double *full_jacobians[] = {nullptr, nullptr, full_depth_jacobian};
+    double *weighted_jacobians[] = {nullptr, nullptr, weighted_depth_jacobian};
+    full.Evaluate(parameters.data(), full_residual, full_jacobians);
+    weighted.Evaluate(parameters.data(), weighted_residual, weighted_jacobians);
+    for (int row = 0; row < 2; ++row)
+    {
+        EXPECT_NEAR(weighted_residual[row], 0.2 * full_residual[row], 1e-12);
+        EXPECT_NEAR(weighted_depth_jacobian[row], 0.2 * full_depth_jacobian[row], 1e-12);
+    }
 }
 
 TEST(ProjectionStereoFactor, SameFrameAnalyticJacobiansMatchFiniteDifference)

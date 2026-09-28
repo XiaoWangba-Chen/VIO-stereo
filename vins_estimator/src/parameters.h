@@ -43,10 +43,21 @@ extern double ROW, COL;
 extern int STEREO_USE_DEPTH_INIT;
 extern int STEREO_USE_METRIC_INIT;
 extern int STEREO_USE_RIGHT_FACTORS;
+extern int STEREO_USE_GEOMETRY_WEIGHT;
+extern double STEREO_REFERENCE_DISPARITY;
+extern int STEREO_USE_DEPTH_PRIOR;
+extern double STEREO_DEPTH_PRIOR_WEIGHT;
+extern double STEREO_DEPTH_PRIOR_SIGMA_PX;
 extern double STEREO_MIN_DEPTH;
 extern double STEREO_MAX_DEPTH;
 extern double STEREO_EPIPOLAR_THRESHOLD;
 extern double STEREO_BACKEND_REPROJECTION_THRESHOLD;
+extern int STEREO_USE_NEC_BIAS;
+extern int STEREO_NEC_MAX_FRAMES;
+extern int STEREO_NEC_MIN_TRACKS_PER_PAIR;
+extern double STEREO_NEC_MIN_PARALLAX_PX;
+extern double STEREO_NEC_MAX_BIAS_NORM;
+extern int STEREO_NEC_MAX_ITERATIONS;
 
 
 void readParameters(ros::NodeHandle &n);

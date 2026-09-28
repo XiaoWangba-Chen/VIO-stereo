@@ -80,3 +80,14 @@ stereo_max_depth: 30.0
 stereo_use_depth_init: 1
 stereo_use_metric_init: 1
 stereo_use_right_factors: 1
+stereo_use_geometry_weight: 1
+stereo_reference_disparity: 10.0
+stereo_use_depth_prior: 0
+stereo_depth_prior_weight: 0.1
+stereo_depth_prior_sigma_px: 1.0
+stereo_use_nec_bias: 1
+stereo_nec_max_frames: 5
+stereo_nec_min_tracks_per_pair: 15
+stereo_nec_min_parallax_px: 0.1
+stereo_nec_max_bias_norm: 0.5
+stereo_nec_max_iterations: 10

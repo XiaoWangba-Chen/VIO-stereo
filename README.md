@@ -161,6 +161,17 @@ roslaunch vins_estimator vins_rviz.launch
 | `stereo_use_depth_init` | 使用双目深度初始化特征逆深度 |
 | `stereo_use_metric_init` | 使用固定尺度双目初始化 |
 | `stereo_use_right_factors` | 在优化与边缘化中加入右目因子 |
+| `stereo_use_geometry_weight` | 按同帧左右视差对右目残差的信息矩阵加权 |
+| `stereo_reference_disparity` | 达到满权重的参考视差 `d0`，单位为像素（默认 `10.0`） |
+| `stereo_use_depth_prior` | 加入锚点双目逆深度弱先验（默认 `0`） |
+| `stereo_depth_prior_weight` | 弱先验相对权重，范围 `[0, 1]`（默认 `0.1`） |
+| `stereo_depth_prior_sigma_px` | 双目视差标准差假设，单位为像素（默认 `1.0`） |
+| `stereo_use_nec_bias` | 初始化时使用约 5 帧 NEC 估计陀螺仪 bias；失败自动回退（默认 `0`） |
+| `stereo_nec_max_frames` | NEC 连续子窗口最大帧数（默认 `5`） |
+| `stereo_nec_min_tracks_per_pair` | 每个相邻帧对所需公共左目 track 数（默认 `15`） |
+| `stereo_nec_min_parallax_px` | NEC 帧对最小中位视差，单位为像素（默认 `1.0`） |
+| `stereo_nec_max_bias_norm` | NEC bias 搜索与验收上限，单位为 rad/s（默认 `0.5`） |
+| `stereo_nec_max_iterations` | NEC Ceres 最大迭代次数（默认 `10`） |
 | `imu_noise_mode` | `discrete_std` 或 `continuous_density` |
 
 推荐完整双目模式：
@@ -171,7 +182,26 @@ stereo_track: 1
 stereo_use_depth_init: 1
 stereo_use_metric_init: 1
 stereo_use_right_factors: 1
+stereo_use_geometry_weight: 1
+stereo_reference_disparity: 10.0
+stereo_use_depth_prior: 0
+stereo_use_nec_bias: 1
 ```
+
+右目重投影因子会在整个滑窗优化和边缘化中持续约束逆深度。启用几何权重后，
+每个右目因子使用 `w_s = min(1, (d / d0)^2)`，即残差和雅可比乘以
+`sqrt(w_s)`；小视差远点因此不会与大视差近点使用相同的信息矩阵。
+`stereo_use_depth_init`
+本身只提供初值。深度先验仅使用 landmark 锚点的一次测深，残差为
+`sqrt(w) * (rho-rho_stereo) / sigma_rho`，其中
+`sigma_rho = stereo_depth_prior_sigma_px / (focal_length * baseline)`；单次观测权重还会随
+锚点极线误差增大而平滑降至零。它默认关闭，用于比较三组消融实验，避免未经验证就重复计入右图信息。
+
+| 组别 | `stereo_use_depth_init` | `stereo_use_right_factors` | `stereo_use_depth_prior` |
+| --- | ---: | ---: | ---: |
+| A | 1 | 0 | 0 |
+| B | 1 | 1 | 0 |
+| C | 1 | 1 | 1 |
 
 这些选项具有依赖关系。例如，度量初始化依赖双目深度初始化，而深度初始化和右目因子都要求启用双目跟踪。程序启动时会检查不合法的组合并直接报错。
 
@@ -192,6 +222,22 @@ python3 tools/run_euroc_benchmark.py \
   --dataset /path/to/MH_03_medium \
   --runs 3
 ```
+
+执行 MH_03 双目视差权重消融（baseline/weighted 各 5 次交错运行）：
+
+```bash
+python3 tools/run_euroc_benchmark.py \
+  --dataset datasets/MH_03_medium \
+  --output outputs/euroc_eval/MH_03_geometry_weighted \
+  --runs 5 --max-attempts-per-mode 8 \
+  --stereo-geometry-ablation
+```
+
+两组都启用双目跟踪、双目深度/度量初始化和右目重投影因子，并强制关闭
+`stereo_use_depth_prior`；唯一变量是 `stereo_use_geometry_weight`。`baseline`
+使用等权右目因子，`weighted` 使用 `d0 = 10 px`。报告位于输出目录的
+`comparison.md`、`run_metrics.csv` 和 `summary.csv`，包含每次原始精度、
+中位数、IQR、Sim(3) 尺度、完整性以及资源统计。结论仅代表 MH_03 单序列。
 
 默认按 `mono, stereo, stereo, mono, mono, stereo` 的顺序交错运行，降低运行顺序对资源和精度比较的影响。结果默认写入 `outputs/euroc_eval/MH_03_medium`，包括：
 

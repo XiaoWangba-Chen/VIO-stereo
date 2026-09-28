@@ -18,6 +18,11 @@ RUNNER_SPEC = importlib.util.spec_from_file_location(
 RUNNER = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(RUNNER)
 
+EVALUATOR_SPEC = importlib.util.spec_from_file_location(
+    "benchmark_evaluator", str(Path(__file__).with_name("evaluate_euroc_benchmark.py")))
+EVALUATOR = importlib.util.module_from_spec(EVALUATOR_SPEC)
+EVALUATOR_SPEC.loader.exec_module(EVALUATOR)
+
 
 class BenchmarkMetricsTest(unittest.TestCase):
     def test_umeyama_recovers_rigid_transform(self):
@@ -68,6 +73,51 @@ class BenchmarkMetricsTest(unittest.TestCase):
             text = destination.read_text()
             self.assertIn(str((root / "cam.yaml").resolve()), text)
             self.assertIn(str(destination.parent.resolve()), text)
+
+    def test_materialized_config_applies_ablation_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.yaml"
+            source.write_text('output_path: "/tmp/old/"\nstereo_use_geometry_weight: 1\n'
+                              'stereo_use_depth_prior: 1\n')
+            destination = root / "run/config.yaml"
+            destination.parent.mkdir()
+            RUNNER.materialize_config(
+                source, destination, destination.parent,
+                {"stereo_use_geometry_weight": "0", "stereo_use_depth_prior": "0"})
+            text = destination.read_text()
+            self.assertIn("stereo_use_geometry_weight: 0", text)
+            self.assertIn("stereo_use_depth_prior: 0", text)
+
+    def test_five_run_ablation_order_is_balanced_and_interleaved(self):
+        order = RUNNER.ablation_order(5)
+        self.assertEqual(order.count("baseline"), 5)
+        self.assertEqual(order.count("weighted"), 5)
+        self.assertEqual(order[:4], ["baseline", "weighted", "weighted", "baseline"])
+
+    def test_nec_ablation_order_is_balanced_and_interleaved(self):
+        order = RUNNER.ablation_order(3, "nec")
+        self.assertEqual(order.count("baseline"), 3)
+        self.assertEqual(order.count("nec"), 3)
+        self.assertEqual(order[:4], ["baseline", "nec", "nec", "baseline"])
+
+    def test_ablation_summary_contains_iqr(self):
+        rows = [{"mode": mode, "run": f"run_{index}", "metric": value}
+                for mode, values in (("baseline", (1.0, 2.0, 3.0)),
+                                     ("weighted", (0.5, 1.0, 1.5)))
+                for index, value in enumerate(values)]
+        summary = EVALUATOR.summarize(rows, ("baseline", "weighted"))
+        self.assertTrue(all("iqr" in row for row in summary))
+
+    def test_collected_tree_is_made_host_writable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "output"
+            child = root / "group" / "status.json"
+            child.parent.mkdir(parents=True)
+            child.write_text("{}")
+            RUNNER.make_tree_user_writable(root)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o777)
+            self.assertEqual(child.stat().st_mode & 0o777, 0o666)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@
 #include "factor/pose_local_parameterization.h"
 #include "factor/projection_factor.h"
 #include "factor/projection_stereo_factor.h"
+#include "factor/inverse_depth_prior_factor.h"
 #include "factor/projection_td_factor.h"
 #include "factor/marginalization_factor.h"
 

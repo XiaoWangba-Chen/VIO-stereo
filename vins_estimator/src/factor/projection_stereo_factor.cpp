@@ -64,8 +64,9 @@ Eigen::Matrix<double, 2, 3> makeTangentBase(const Eigen::Vector3d &observation)
 }
 
 ProjectionOneFrameTwoCamFactor::ProjectionOneFrameTwoCamFactor(
-    const Eigen::Vector3d &_pts_i, const Eigen::Vector3d &_pts_j)
-    : pts_i(_pts_i), pts_j(_pts_j), tangent_base(makeTangentBase(_pts_j))
+    const Eigen::Vector3d &_pts_i, const Eigen::Vector3d &_pts_j, double _sqrt_weight)
+    : pts_i(_pts_i), pts_j(_pts_j), tangent_base(makeTangentBase(_pts_j)),
+      sqrt_weight(_sqrt_weight)
 {
 }
 
@@ -83,13 +84,13 @@ bool ProjectionOneFrameTwoCamFactor::Evaluate(double const *const *parameters,
     const Eigen::Vector3d point_camera1 =
         ric1.transpose() * (ric0 * point_camera0 + tic0 - tic1);
     Eigen::Map<Eigen::Vector2d> residual(residuals);
-    residual = projectionResidual(point_camera1, pts_j, tangent_base);
+    residual = sqrt_weight * projectionResidual(point_camera1, pts_j, tangent_base);
 
     if (!jacobians)
         return true;
 
     const Eigen::Matrix<double, 2, 3> reduce =
-        projectionJacobian(point_camera1, pts_j, tangent_base);
+        sqrt_weight * projectionJacobian(point_camera1, pts_j, tangent_base);
     if (jacobians[0])
     {
         Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>> jacobian(jacobians[0]);
@@ -115,8 +116,9 @@ bool ProjectionOneFrameTwoCamFactor::Evaluate(double const *const *parameters,
 }
 
 ProjectionTwoFrameTwoCamFactor::ProjectionTwoFrameTwoCamFactor(
-    const Eigen::Vector3d &_pts_i, const Eigen::Vector3d &_pts_j)
-    : pts_i(_pts_i), pts_j(_pts_j), tangent_base(makeTangentBase(_pts_j))
+    const Eigen::Vector3d &_pts_i, const Eigen::Vector3d &_pts_j, double _sqrt_weight)
+    : pts_i(_pts_i), pts_j(_pts_j), tangent_base(makeTangentBase(_pts_j)),
+      sqrt_weight(_sqrt_weight)
 {
 }
 
@@ -140,13 +142,13 @@ bool ProjectionTwoFrameTwoCamFactor::Evaluate(double const *const *parameters,
     const Eigen::Vector3d point_imu_j = Rj.transpose() * (point_world - Pj);
     const Eigen::Vector3d point_camera1 = ric1.transpose() * (point_imu_j - tic1);
     Eigen::Map<Eigen::Vector2d> residual(residuals);
-    residual = projectionResidual(point_camera1, pts_j, tangent_base);
+    residual = sqrt_weight * projectionResidual(point_camera1, pts_j, tangent_base);
 
     if (!jacobians)
         return true;
 
     const Eigen::Matrix<double, 2, 3> reduce =
-        projectionJacobian(point_camera1, pts_j, tangent_base);
+        sqrt_weight * projectionJacobian(point_camera1, pts_j, tangent_base);
     if (jacobians[0])
     {
         Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>> jacobian(jacobians[0]);

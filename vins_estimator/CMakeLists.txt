@@ -41,6 +41,7 @@ add_executable(vins_estimator
     src/factor/pose_local_parameterization.cpp
     src/factor/projection_factor.cpp
     src/factor/projection_stereo_factor.cpp
+    src/factor/inverse_depth_prior_factor.cpp
     src/factor/projection_td_factor.cpp
     src/factor/marginalization_factor.cpp
     src/utility/utility.cpp
@@ -49,6 +50,7 @@ add_executable(vins_estimator
     src/initial/solve_5pts.cpp
     src/initial/initial_aligment.cpp
     src/initial/stereo_metric_init.cpp
+    src/initial/stereo_nec_bias.cpp
     src/initial/initial_sfm.cpp
     src/initial/initial_ex_rotation.cpp
     )
@@ -60,6 +62,13 @@ if(CATKIN_ENABLE_TESTING)
   catkin_add_gtest(stereo_observation_test tests/stereo_observation_test.cpp)
   if(TARGET stereo_observation_test)
     target_link_libraries(stereo_observation_test ${catkin_LIBRARIES})
+  endif()
+  add_library(inverse_depth_prior_factor_test_support STATIC
+    src/factor/inverse_depth_prior_factor.cpp)
+  catkin_add_gtest(inverse_depth_prior_factor_test tests/inverse_depth_prior_factor_test.cpp)
+  if(TARGET inverse_depth_prior_factor_test)
+    target_link_libraries(inverse_depth_prior_factor_test
+      inverse_depth_prior_factor_test_support ${CERES_LIBRARIES})
   endif()
   add_library(projection_stereo_factor_test_support STATIC
     src/factor/projection_stereo_factor.cpp
@@ -75,5 +84,12 @@ if(CATKIN_ENABLE_TESTING)
   if(TARGET stereo_metric_init_test)
     target_link_libraries(stereo_metric_init_test stereo_metric_init_test_support
       ${catkin_LIBRARIES} ${OpenCV_LIBS})
+  endif()
+  add_library(stereo_nec_bias_test_support STATIC
+    src/initial/stereo_nec_bias.cpp)
+  catkin_add_gtest(stereo_nec_bias_test tests/stereo_nec_bias_test.cpp)
+  if(TARGET stereo_nec_bias_test)
+    target_link_libraries(stereo_nec_bias_test stereo_nec_bias_test_support
+      ${catkin_LIBRARIES} ${CERES_LIBRARIES})
   endif()
 endif()
