@@ -36,6 +36,17 @@ fisheye: 0
 max_solver_time: 0.04
 max_num_iterations: 8
 keyframe_parallax: 10.0
+
+learned_frontend_enable: 0
+learned_result_cache: ""
+learned_min_detection_score: 0.0005
+learned_min_match_score: 0.10
+learned_association_radius: 3.0
+learned_fb_threshold: 1.0
+learned_klt_survival_trigger: 0.72
+learned_min_active_tracks: 75
+learned_bootstrap_frames: 320
+learned_supplement_trigger_tracks: 75
 acc_n: 0.08
 gyr_n: 0.004
 acc_w: 0.00004

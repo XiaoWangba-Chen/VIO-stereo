@@ -46,6 +46,16 @@ std::string STEREO_MATCH_POLICY = "all";
 int IMU_GUIDED_KLT = 0;
 double IMU_PREDICTION_MAX_DT = 0.1;
 double KEYFRAME_PARALLAX_PX = 10.0;
+int LEARNED_FRONTEND_ENABLE = 0;
+std::string LEARNED_RESULT_CACHE;
+double LEARNED_MIN_DETECTION_SCORE = 0.0005;
+double LEARNED_MIN_MATCH_SCORE = 0.1;
+double LEARNED_ASSOCIATION_RADIUS = 3.0;
+double LEARNED_FB_THRESHOLD = 1.0;
+double LEARNED_KLT_SURVIVAL_TRIGGER = 0.72;
+int LEARNED_MIN_ACTIVE_TRACKS = 75;
+int LEARNED_BOOTSTRAP_FRAMES = 320;
+int LEARNED_SUPPLEMENT_TRIGGER_TRACKS = 75;
 Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION = Eigen::Matrix3d::Identity();
 
 template <typename T>
@@ -245,15 +255,41 @@ void readParameters(ros::NodeHandle &n)
     STEREO_MATCH_POLICY = readOptionalString(fsSettings, "stereo_match_policy", "all");
     IMU_GUIDED_KLT = readOptionalInt(fsSettings, "imu_guided_klt", 0);
     IMU_PREDICTION_MAX_DT = readOptionalDouble(fsSettings, "imu_prediction_max_dt", 0.1);
+    LEARNED_FRONTEND_ENABLE = readOptionalInt(fsSettings, "learned_frontend_enable", 0);
+    LEARNED_RESULT_CACHE = resolveConfigPath(
+        config_file, readOptionalString(fsSettings, "learned_result_cache", ""));
+    LEARNED_MIN_DETECTION_SCORE =
+        readOptionalDouble(fsSettings, "learned_min_detection_score", 0.0005);
+    LEARNED_MIN_MATCH_SCORE =
+        readOptionalDouble(fsSettings, "learned_min_match_score", 0.1);
+    LEARNED_ASSOCIATION_RADIUS =
+        readOptionalDouble(fsSettings, "learned_association_radius", 3.0);
+    LEARNED_FB_THRESHOLD = readOptionalDouble(fsSettings, "learned_fb_threshold", 1.0);
+    LEARNED_KLT_SURVIVAL_TRIGGER =
+        readOptionalDouble(fsSettings, "learned_klt_survival_trigger", 0.72);
+    LEARNED_MIN_ACTIVE_TRACKS =
+        readOptionalInt(fsSettings, "learned_min_active_tracks", 75);
+    LEARNED_BOOTSTRAP_FRAMES =
+        readOptionalInt(fsSettings, "learned_bootstrap_frames", 320);
+    LEARNED_SUPPLEMENT_TRIGGER_TRACKS =
+        readOptionalInt(fsSettings, "learned_supplement_trigger_tracks", 75);
     if ((FEATURE_GRID_ENABLE != 0 && FEATURE_GRID_ENABLE != 1) ||
         (FEATURE_QUALITY_PRUNING != 0 && FEATURE_QUALITY_PRUNING != 1) ||
         (IMU_GUIDED_KLT != 0 && IMU_GUIDED_KLT != 1) ||
+        (LEARNED_FRONTEND_ENABLE != 0 && LEARNED_FRONTEND_ENABLE != 1) ||
         FEATURE_GRID_ROWS <= 0 || FEATURE_GRID_COLS <= 0 || FEATURE_BORDER_MARGIN < 1 ||
         FEATURE_KLT_ERROR_MAX <= 0.0 || FEATURE_REPROJECTION_ERROR_MAX <= 0.0 ||
         FEATURE_BAD_STREAK_LIMIT <= 0 || FEATURE_MIN_BACKEND_COUNT < 0 ||
         IMU_PREDICTION_MAX_DT <= 0.0 ||
+        LEARNED_MIN_DETECTION_SCORE < 0.0 || LEARNED_MIN_MATCH_SCORE < 0.0 ||
+        LEARNED_MIN_MATCH_SCORE > 1.0 || LEARNED_ASSOCIATION_RADIUS <= 0.0 ||
+        LEARNED_FB_THRESHOLD <= 0.0 || LEARNED_KLT_SURVIVAL_TRIGGER <= 0.0 ||
+        LEARNED_KLT_SURVIVAL_TRIGGER > 1.0 || LEARNED_MIN_ACTIVE_TRACKS < 0 ||
+        LEARNED_BOOTSTRAP_FRAMES < 0 || LEARNED_SUPPLEMENT_TRIGGER_TRACKS < 0 ||
         (STEREO_MATCH_POLICY != "all" && STEREO_MATCH_POLICY != "on_demand"))
         throw std::runtime_error("invalid lightweight frontend configuration");
+    if (LEARNED_FRONTEND_ENABLE && LEARNED_RESULT_CACHE.empty())
+        throw std::runtime_error("learned_frontend_enable=1 requires learned_result_cache");
     if (FISHEYE == 1)
         FISHEYE_MASK = VINS_FOLDER_PATH + "config/fisheye_mask.jpg";
     CAM_NAMES.clear();

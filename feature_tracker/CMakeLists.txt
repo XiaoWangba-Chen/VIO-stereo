@@ -35,13 +35,16 @@ target_link_libraries(stereo_matcher ${catkin_LIBRARIES} ${OpenCV_LIBS})
 add_library(frontend_policy src/frontend_policy.cpp)
 target_link_libraries(frontend_policy ${catkin_LIBRARIES} ${OpenCV_LIBS})
 
+add_library(learned_frontend src/learned_frontend.cpp)
+target_link_libraries(learned_frontend ${catkin_LIBRARIES} ${OpenCV_LIBS})
+
 add_executable(feature_tracker
     src/feature_tracker_node.cpp
     src/parameters.cpp
     src/feature_tracker.cpp
     )
 
-target_link_libraries(feature_tracker stereo_matcher frontend_policy ${catkin_LIBRARIES} ${OpenCV_LIBS})
+target_link_libraries(feature_tracker stereo_matcher frontend_policy learned_frontend ${catkin_LIBRARIES} ${OpenCV_LIBS})
 
 if(CATKIN_ENABLE_TESTING)
   catkin_add_gtest(stereo_matcher_test tests/stereo_matcher_test.cpp)
@@ -51,5 +54,9 @@ if(CATKIN_ENABLE_TESTING)
   catkin_add_gtest(frontend_policy_test tests/frontend_policy_test.cpp)
   if(TARGET frontend_policy_test)
     target_link_libraries(frontend_policy_test frontend_policy ${catkin_LIBRARIES} ${OpenCV_LIBS})
+  endif()
+  catkin_add_gtest(learned_frontend_test tests/learned_frontend_test.cpp)
+  if(TARGET learned_frontend_test)
+    target_link_libraries(learned_frontend_test learned_frontend ${catkin_LIBRARIES} ${OpenCV_LIBS})
   endif()
 endif()

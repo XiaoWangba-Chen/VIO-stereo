@@ -60,6 +60,9 @@ double last_tracker_image_time = -1.0;
 uint64_t imu_prediction_used = 0;
 uint64_t imu_prediction_fallback = 0;
 std::deque<std::map<int, cv::Point2f>> published_feature_history;
+std::unique_ptr<LearnedResultCache> learned_result_cache;
+uint64_t learned_cache_hits = 0;
+uint64_t learned_cache_misses = 0;
 
 int64_t monotonicNanoseconds()
 {
@@ -75,7 +78,9 @@ void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end
                         int quality_rejected, bool imu_used, int active_tracks,
                         double mean_track_age, int ransac_input, int ransac_inliers,
                         int klt_input, int klt_survived, int stereo_accepted,
-                        double stereo_epipolar_mean, double stereo_fb_mean)
+                        double stereo_epipolar_mean, double stereo_fb_mean,
+                        int learned_keypoints, int learned_matches,
+                        int learned_recovered, int learned_added)
 {
     if (!benchmark_trace.is_open())
         return;
@@ -92,7 +97,9 @@ void writeFeatureTiming(uint64_t stamp_ns, int64_t start_ns, int64_t feature_end
                     << active_tracks << ',' << mean_track_age << ',' << ransac_input << ','
                     << ransac_inliers << ',' << klt_input << ',' << klt_survived << ','
                     << stereo_accepted << ',' << stereo_epipolar_mean << ','
-                    << stereo_fb_mean << '\n';
+                    << stereo_fb_mean << ',' << learned_keypoints << ','
+                    << learned_matches << ',' << learned_recovered << ','
+                    << learned_added << '\n';
     benchmark_trace.flush();
 }
 
@@ -164,6 +171,10 @@ struct StereoMatchJob
     int ransac_inliers = 0;
     int klt_input = 0;
     int klt_survived = 0;
+    int learned_keypoints = 0;
+    int learned_matches = 0;
+    int learned_recovered = 0;
+    int learned_added = 0;
 };
 
 std::deque<StereoMatchJob> stereo_job_queue;
@@ -392,7 +403,9 @@ void stereoWorkerLoop()
                            job.grid_entropy, job.quality_rejected, job.imu_used,
                            job.active_tracks, job.mean_track_age, job.ransac_input,
                            job.ransac_inliers, job.klt_input, job.klt_survived,
-                           stereo_accepted, stereo_epipolar_mean, stereo_fb_mean);
+                           stereo_accepted, stereo_epipolar_mean, stereo_fb_mean,
+                           job.learned_keypoints, job.learned_matches,
+                           job.learned_recovered, job.learned_added);
         stereo_jobs_processed++;
         ROS_INFO("stereo matcher processing costs: %f", stereo_ms);
         if (stereo_jobs_processed % 300 == 0)
@@ -505,8 +518,22 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         if (imu_used) imu_prediction_used++;
         else imu_prediction_fallback++;
     }
+    const LearnedFrameResult *learned_result = nullptr;
+    if (learned_result_cache)
+    {
+        learned_result = learned_result_cache->find(img_msg->header.stamp.toNSec());
+        if (learned_result && learned_result->image_width == ptr->image.cols &&
+            learned_result->image_height == ptr->image.rows)
+            learned_cache_hits++;
+        else
+        {
+            learned_result = nullptr;
+            learned_cache_misses++;
+        }
+    }
     trackerData[0].readImage(ptr->image, image_time,
-                             imu_used ? &predicted_rotation : nullptr);
+                             imu_used ? &predicted_rotation : nullptr,
+                             learned_result);
     last_tracker_image_time = image_time;
 
 #if SHOW_UNDISTORTION
@@ -640,6 +667,10 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
         job.ransac_inliers = trackerData[0].last_ransac_inliers;
         job.klt_input = trackerData[0].last_klt_input;
         job.klt_survived = trackerData[0].last_klt_survived;
+        job.learned_keypoints = trackerData[0].learned_keypoint_count;
+        job.learned_matches = trackerData[0].learned_match_count;
+        job.learned_recovered = trackerData[0].learned_recovered_count;
+        job.learned_added = trackerData[0].learned_added_count;
         {
             std::lock_guard<std::mutex> lock(stereo_job_mutex);
             stereo_job_queue.push_back(std::move(job));
@@ -662,7 +693,11 @@ void processImage(const sensor_msgs::ImageConstPtr &img_msg,
                            trackerData[0].last_ransac_input,
                            trackerData[0].last_ransac_inliers,
                            trackerData[0].last_klt_input,
-                           trackerData[0].last_klt_survived, 0, 0.0, 0.0);
+                           trackerData[0].last_klt_survived, 0, 0.0, 0.0,
+                           trackerData[0].learned_keypoint_count,
+                           trackerData[0].learned_match_count,
+                           trackerData[0].learned_recovered_count,
+                           trackerData[0].learned_added_count);
     }
     ROS_INFO("whole feature tracker processing costs: %f", feature_ms);
 }
@@ -778,7 +813,8 @@ int main(int argc, char **argv)
                            "full_stereo_refresh,grid_occupied_cells,grid_entropy,quality_rejected,"
                            "imu_prediction_used,active_tracks,mean_track_age,ransac_input,"
                            "ransac_inliers,klt_input,klt_survived,stereo_accepted,"
-                           "stereo_epipolar_mean,stereo_fb_mean\n";
+                           "stereo_epipolar_mean,stereo_fb_mean,learned_keypoints,"
+                           "learned_matches,learned_recovered,learned_added\n";
     }
 
     try
@@ -789,6 +825,19 @@ int main(int argc, char **argv)
     {
         ROS_FATAL("invalid feature tracker configuration: %s", error.what());
         return 1;
+    }
+
+    if (LEARNED_FRONTEND_ENABLE)
+    {
+        learned_result_cache.reset(new LearnedResultCache());
+        std::string cache_error;
+        if (!learned_result_cache->load(LEARNED_RESULT_CACHE, cache_error))
+        {
+            ROS_FATAL("%s", cache_error.c_str());
+            return 1;
+        }
+        ROS_INFO("loaded %zu learned frontend frames from %s",
+                 learned_result_cache->size(), LEARNED_RESULT_CACHE.c_str());
     }
 
     for (int i = 0; i < NUM_OF_CAM; i++)
@@ -850,6 +899,10 @@ int main(int argc, char **argv)
     right_image_buf.clear();
     printSyncStats();
     printStereoStats();
+    if (learned_result_cache)
+        ROS_INFO("learned result cache: hits=%llu misses=%llu",
+                 static_cast<unsigned long long>(learned_cache_hits),
+                 static_cast<unsigned long long>(learned_cache_misses));
     if (NUM_OF_CAM == 2)
     {
         std::fprintf(stdout,

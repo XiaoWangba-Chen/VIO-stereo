@@ -15,6 +15,7 @@
 
 #include "parameters.h"
 #include "frontend_policy.h"
+#include "learned_frontend.h"
 #include "tic_toc.h"
 
 using namespace std;
@@ -32,7 +33,8 @@ class FeatureTracker
     FeatureTracker();
 
     void readImage(const cv::Mat &_img, double _cur_time,
-                   const Eigen::Matrix3d *rotation_prediction = nullptr);
+                   const Eigen::Matrix3d *rotation_prediction = nullptr,
+                   const LearnedFrameResult *learned_result = nullptr);
 
     void setMask();
 
@@ -49,6 +51,15 @@ class FeatureTracker
     void rejectWithF();
 
     void undistortedPoints();
+
+    void recoverWithLearnedMatches(
+        const LearnedFrameResult &result,
+        const vector<cv::Point2f> &source_prev_pts,
+        const vector<cv::Point2f> &source_cur_pts,
+        const vector<cv::Point2f> &source_cur_un_pts,
+        const vector<int> &source_ids,
+        const vector<int> &source_track_cnt,
+        const vector<float> &source_corner_scores);
 
     cv::Mat mask;
     cv::Mat fisheye_mask;
@@ -73,6 +84,11 @@ class FeatureTracker
     int last_ransac_inliers = 0;
     int last_klt_input = 0;
     int last_klt_survived = 0;
+    int learned_keypoint_count = 0;
+    int learned_match_count = 0;
+    int learned_recovered_count = 0;
+    int learned_added_count = 0;
+    uint64_t processed_image_count = 0;
 
     static int n_id;
 };

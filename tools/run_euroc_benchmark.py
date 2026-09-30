@@ -323,6 +323,10 @@ def main():
                         help="compare full-stereo frontend with the lightweight frontend")
     parser.add_argument("--stereo-lite-progressive-ablation", action="store_true",
                         help="run baseline, Grid/quality, on-demand stereo, and IMU-KLT groups")
+    parser.add_argument("--learned-frontend-ablation", action="store_true",
+                        help="compare the KLT baseline with cached SuperPoint/LightGlue fusion")
+    parser.add_argument("--learned-cache", type=Path,
+                        help="cache produced by precompute_learned_frontend.py")
     parser.add_argument("--skip-evaluation", action="store_true",
                         help="collect runs without plotting (evaluate later on another host)")
     parser.add_argument("--validate-only", action="store_true")
@@ -340,12 +344,25 @@ def main():
     if args.runs <= 0 or args.max_attempts_per_mode < args.runs:
         raise SystemExit("--runs must be positive and max attempts must be at least runs")
     selected_ablations = sum((args.stereo_geometry_ablation, args.stereo_nec_ablation,
-                              args.stereo_lite_ablation, args.stereo_lite_progressive_ablation))
+                              args.stereo_lite_ablation, args.stereo_lite_progressive_ablation,
+                              args.learned_frontend_ablation))
     if selected_ablations > 1:
         raise SystemExit("select only one stereo ablation")
     output.mkdir(parents=True, exist_ok=True)
     snapshot_metadata(repo, dataset, output)
-    if args.stereo_lite_progressive_ablation:
+    if args.learned_frontend_ablation:
+        if not args.learned_cache or not args.learned_cache.resolve().is_file():
+            raise SystemExit("--learned-frontend-ablation requires an existing --learned-cache")
+        groups = ("baseline", "learned_hybrid")
+        desired_order = ablation_order(args.runs, "learned_hybrid")
+        group_modes = {group: "stereo" for group in groups}
+        cache = '"' + str(args.learned_cache.resolve()) + '"'
+        group_overrides = {
+            "baseline": {"learned_frontend_enable": "0"},
+            "learned_hybrid": {"learned_frontend_enable": "1",
+                               "learned_result_cache": cache},
+        }
+    elif args.stereo_lite_progressive_ablation:
         groups = ("baseline", "grid", "on_demand", "imu")
         desired_order = progressive_ablation_order(groups, args.runs)
         group_modes = {group: "stereo" for group in groups}
@@ -420,13 +437,15 @@ def main():
         print("run collection complete; skipping evaluation")
     elif (args.stereo_geometry_ablation or args.stereo_nec_ablation or
           args.stereo_lite_ablation or args.stereo_lite_progressive_ablation or
+          args.learned_frontend_ablation or
           set(groups) == {"mono", "stereo"}):
         evaluator = repo / "tools/evaluate_euroc_benchmark.py"
         command = [sys.executable, str(evaluator), "--repo", str(repo),
                    "--dataset", str(dataset), "--output", str(output),
                    "--groups", *groups]
         if (args.stereo_geometry_ablation or args.stereo_nec_ablation or
-                args.stereo_lite_ablation or args.stereo_lite_progressive_ablation):
+                args.stereo_lite_ablation or args.stereo_lite_progressive_ablation or
+                args.learned_frontend_ablation):
             command.append("--all-stereo")
         subprocess.run(command, check=True)
     else:

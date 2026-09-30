@@ -46,6 +46,16 @@ extern std::string STEREO_MATCH_POLICY;
 extern int IMU_GUIDED_KLT;
 extern double IMU_PREDICTION_MAX_DT;
 extern double KEYFRAME_PARALLAX_PX;
+extern int LEARNED_FRONTEND_ENABLE;
+extern std::string LEARNED_RESULT_CACHE;
+extern double LEARNED_MIN_DETECTION_SCORE;
+extern double LEARNED_MIN_MATCH_SCORE;
+extern double LEARNED_ASSOCIATION_RADIUS;
+extern double LEARNED_FB_THRESHOLD;
+extern double LEARNED_KLT_SURVIVAL_TRIGGER;
+extern int LEARNED_MIN_ACTIVE_TRACKS;
+extern int LEARNED_BOOTSTRAP_FRAMES;
+extern int LEARNED_SUPPLEMENT_TRIGGER_TRACKS;
 extern Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION;
 
 void readParameters(ros::NodeHandle &n);

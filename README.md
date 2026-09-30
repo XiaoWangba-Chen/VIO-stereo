@@ -250,8 +250,26 @@ python3 tools/run_euroc_benchmark.py \
   --dataset datasets/MH_03_medium \
   --output outputs/euroc_eval/MH_03_stereo_lite \
   --runs 5 --max-attempts-per-mode 8 \
-  --stereo-lite-ablation
+    --stereo-lite-ablation
 ```
+
+SuperPoint/LightGlue 混合前端先生成确定性的学习特征缓存，再运行交错消融：
+
+```bash
+python3 tools/precompute_learned_frontend.py \
+  --dataset datasets/MH_01_easy \
+  --output outputs/learned_cache/MH_01_easy_sp256_lg6.bin \
+  --lightglue-repo ../LightGlue --device cuda
+
+python3 tools/run_euroc_benchmark.py \
+  --dataset datasets/MH_01_easy \
+  --output outputs/euroc_eval/MH_01_learned_hybrid_v2 \
+  --runs 3 --learned-frontend-ablation \
+  --learned-cache outputs/learned_cache/MH_01_easy_sp256_lg6.bin
+```
+
+缓存 provider 用于可重复的融合算法评测，不代表在线推理耗时。实现、消融结果和机载
+SoC 取舍见 [MH01 SuperPoint/LightGlue 混合前端报告](docs/mh01_learned_hybrid_report.md)。
 
 两组都启用双目跟踪、双目深度/度量初始化和右目重投影因子，并强制关闭
 `stereo_use_depth_prior`；唯一变量是 `stereo_use_geometry_weight`。`baseline`

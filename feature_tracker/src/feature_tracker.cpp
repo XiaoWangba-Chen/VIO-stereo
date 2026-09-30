@@ -1,5 +1,7 @@
 #include "feature_tracker.h"
 
+#include <set>
+
 int FeatureTracker::n_id = 0;
 
 bool inBorder(const cv::Point2f &pt)
@@ -169,11 +171,13 @@ void FeatureTracker::detectGridPoints()
 }
 
 void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
-                               const Eigen::Matrix3d *rotation_prediction)
+                               const Eigen::Matrix3d *rotation_prediction,
+                               const LearnedFrameResult *learned_result)
 {
     cv::Mat img;
     TicToc t_r;
     cur_time = _cur_time;
+    processed_image_count++;
 
     if (EQUALIZE)
     {
@@ -193,6 +197,13 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
     {
         forw_img = img;
     }
+
+    const vector<cv::Point2f> source_prev_pts = prev_pts;
+    const vector<cv::Point2f> source_cur_pts = cur_pts;
+    const vector<cv::Point2f> source_cur_un_pts = cur_un_pts;
+    const vector<int> source_ids = ids;
+    const vector<int> source_track_cnt = track_cnt;
+    const vector<float> source_corner_scores = corner_scores;
 
     forw_pts.clear();
     last_klt_input = static_cast<int>(cur_pts.size());
@@ -243,6 +254,20 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
         ROS_DEBUG("temporal optical flow costs: %fms", t_o.toc());
     }
 
+    learned_keypoint_count = learned_result ? static_cast<int>(learned_result->keypoints.size()) : 0;
+    learned_match_count = learned_result ? static_cast<int>(learned_result->matches.size()) : 0;
+    learned_recovered_count = 0;
+    learned_added_count = 0;
+    const double klt_survival = last_klt_input == 0 ? 1.0 :
+        static_cast<double>(last_klt_survived) / last_klt_input;
+    const bool learned_rescue_requested = learned_result && !source_cur_pts.empty() &&
+        (static_cast<int>(forw_pts.size()) < LEARNED_MIN_ACTIVE_TRACKS ||
+         klt_survival < LEARNED_KLT_SURVIVAL_TRIGGER);
+    if (learned_rescue_requested)
+        recoverWithLearnedMatches(*learned_result, source_prev_pts, source_cur_pts,
+                                  source_cur_un_pts, source_ids, source_track_cnt,
+                                  source_corner_scores);
+
     for (auto &n : track_cnt)
         n++;
 
@@ -256,6 +281,34 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
 
         ROS_DEBUG("detect feature begins");
         TicToc t_t;
+        const bool learned_supplement_requested = learned_result &&
+            !learned_result->keypoints.empty() &&
+            (processed_image_count <= static_cast<uint64_t>(LEARNED_BOOTSTRAP_FRAMES) ||
+             static_cast<int>(forw_pts.size()) < LEARNED_SUPPLEMENT_TRIGGER_TRACKS);
+        if (learned_supplement_requested)
+        {
+            const std::vector<LearnedKeypoint> selected = selectLearnedCandidates(
+                learned_result->keypoints, forw_pts, mask, MAX_CNT,
+                static_cast<float>(MIN_DIST), static_cast<float>(LEARNED_MIN_DETECTION_SCORE));
+            n_pts.clear();
+            for (const LearnedKeypoint &candidate : selected)
+                n_pts.push_back(candidate.point);
+            if (!n_pts.empty())
+                cv::cornerSubPix(forw_img, n_pts, cv::Size(5, 5), cv::Size(-1, -1),
+                                 cv::TermCriteria(cv::TermCriteria::COUNT |
+                                                  cv::TermCriteria::EPS, 15, 0.01));
+            vector<cv::Point2f> refined_points;
+            for (const cv::Point2f &point : n_pts)
+            {
+                if (!inBorder(point) || mask.at<uchar>(cvRound(point.y), cvRound(point.x)) == 0)
+                    continue;
+                refined_points.push_back(point);
+                cv::circle(mask, point, MIN_DIST, 0, -1);
+            }
+            n_pts.swap(refined_points);
+            learned_added_count = static_cast<int>(n_pts.size());
+            addPoints();
+        }
         int n_max_cnt = MAX_CNT - static_cast<int>(forw_pts.size());
         if (n_max_cnt > 0)
         {
@@ -286,6 +339,94 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time,
     cur_pts = forw_pts;
     undistortedPoints();
     prev_time = cur_time;
+}
+
+void FeatureTracker::recoverWithLearnedMatches(
+    const LearnedFrameResult &result,
+    const vector<cv::Point2f> &source_prev_pts,
+    const vector<cv::Point2f> &source_cur_pts,
+    const vector<cv::Point2f> &source_cur_un_pts,
+    const vector<int> &source_ids,
+    const vector<int> &source_track_cnt,
+    const vector<float> &source_corner_scores)
+{
+    if (source_cur_pts.size() != source_ids.size() ||
+        source_cur_pts.size() != source_track_cnt.size())
+        return;
+    std::set<int> active_ids(ids.begin(), ids.end());
+    std::set<int> proposed_ids;
+    vector<cv::Point2f> previous_points;
+    vector<cv::Point2f> current_initial;
+    vector<std::size_t> source_indices;
+    const float association_squared = static_cast<float>(
+        LEARNED_ASSOCIATION_RADIUS * LEARNED_ASSOCIATION_RADIUS);
+    for (const LearnedMatch &match : result.matches)
+    {
+        if (match.score < LEARNED_MIN_MATCH_SCORE || !inBorder(match.current))
+            continue;
+        std::size_t best = source_cur_pts.size();
+        float best_distance = association_squared;
+        for (std::size_t index = 0; index < source_cur_pts.size(); ++index)
+        {
+            const cv::Point2f delta = source_cur_pts[index] - match.previous;
+            const float distance = delta.dot(delta);
+            if (distance <= best_distance)
+            {
+                best_distance = distance;
+                best = index;
+            }
+        }
+        if (best == source_cur_pts.size() || source_ids[best] < 0 ||
+            active_ids.count(source_ids[best]) || proposed_ids.count(source_ids[best]))
+            continue;
+        bool duplicate_position = false;
+        for (const cv::Point2f &point : forw_pts)
+            if (cv::norm(point - match.current) < 2.0)
+                duplicate_position = true;
+        if (duplicate_position)
+            continue;
+        proposed_ids.insert(source_ids[best]);
+        previous_points.push_back(source_cur_pts[best]);
+        current_initial.push_back(match.current);
+        source_indices.push_back(best);
+    }
+    if (previous_points.empty())
+        return;
+
+    vector<uchar> forward_status;
+    vector<float> forward_error;
+    cv::calcOpticalFlowPyrLK(cur_img, forw_img, previous_points, current_initial,
+                             forward_status, forward_error, cv::Size(15, 15), 2,
+                             cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS,
+                                              20, 0.01), cv::OPTFLOW_USE_INITIAL_FLOW);
+    vector<cv::Point2f> backward = previous_points;
+    vector<uchar> backward_status;
+    vector<float> backward_error;
+    cv::calcOpticalFlowPyrLK(forw_img, cur_img, current_initial, backward,
+                             backward_status, backward_error, cv::Size(15, 15), 2,
+                             cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS,
+                                              20, 0.01), cv::OPTFLOW_USE_INITIAL_FLOW);
+
+    for (std::size_t candidate = 0; candidate < source_indices.size(); ++candidate)
+    {
+        if (!forward_status[candidate] || !backward_status[candidate] ||
+            !inBorder(current_initial[candidate]) ||
+            cv::norm(backward[candidate] - previous_points[candidate]) > LEARNED_FB_THRESHOLD)
+            continue;
+        const std::size_t source = source_indices[candidate];
+        prev_pts.push_back(source < source_prev_pts.size() ?
+                           source_prev_pts[source] : source_cur_pts[source]);
+        cur_pts.push_back(source_cur_pts[source]);
+        forw_pts.push_back(current_initial[candidate]);
+        ids.push_back(source_ids[source]);
+        cur_un_pts.push_back(source < source_cur_un_pts.size() ?
+                             source_cur_un_pts[source] : cv::Point2f());
+        track_cnt.push_back(source_track_cnt[source]);
+        track_errors.push_back(forward_error[candidate]);
+        corner_scores.push_back(source < source_corner_scores.size() ?
+                                source_corner_scores[source] : 0.0f);
+        learned_recovered_count++;
+    }
 }
 
 void FeatureTracker::rejectWithF()
