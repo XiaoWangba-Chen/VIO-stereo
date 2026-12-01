@@ -246,16 +246,22 @@ void MarginalizationInfo::marginalize()
         threadsstruct[i].b = Eigen::VectorXd::Zero(pos);
         threadsstruct[i].parameter_block_size = parameter_block_size;
         threadsstruct[i].parameter_block_idx = parameter_block_idx;
+#ifdef VINS_STANDALONE
+        ThreadsConstructA(&threadsstruct[i]);
+#else
         int ret = pthread_create( &tids[i], NULL, ThreadsConstructA ,(void*)&(threadsstruct[i]));
         if (ret != 0)
         {
             ROS_WARN("pthread_create error");
             ROS_BREAK();
         }
+#endif
     }
     for( int i = NUM_THREADS - 1; i >= 0; i--)  
     {
-        pthread_join( tids[i], NULL ); 
+#ifndef VINS_STANDALONE
+        pthread_join( tids[i], NULL );
+#endif
         A += threadsstruct[i].A;
         b += threadsstruct[i].b;
     }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ros/ros.h>
+#include "platform.h"
 #include <vector>
 #include <eigen3/Eigen/Dense>
 #include "utility/utility.h"
@@ -34,6 +34,7 @@ extern double SOLVER_TIME;
 extern int NUM_ITERATIONS;
 extern std::string EX_CALIB_RESULT_PATH;
 extern std::string VINS_RESULT_PATH;
+extern std::string IMU_STATE_CSV_PATH;
 extern std::string IMU_TOPIC;
 extern double TD;
 extern double TR;
@@ -64,7 +65,9 @@ extern int FEATURE_BAD_STREAK_LIMIT;
 extern int FEATURE_MIN_BACKEND_COUNT;
 
 
+#ifndef VINS_STANDALONE
 void readParameters(ros::NodeHandle &n);
+#endif
 
 enum SIZE_PARAMETERIZATION
 {

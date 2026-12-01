@@ -1,5 +1,7 @@
 #include "pose_graph.h"
 
+#include <fstream>
+
 PoseGraph::PoseGraph()
 {
     posegraph_visualization = new CameraPoseVisualization(1.0, 0.0, 1.0, 1.0);
@@ -21,6 +23,7 @@ PoseGraph::PoseGraph()
 
 PoseGraph::~PoseGraph()
 {
+	stop_optimization.store(true);
 	t_optimization.join();
 }
 
@@ -41,6 +44,7 @@ void PoseGraph::loadVocabulary(std::string voc_path)
 
 void PoseGraph::addKeyFrame(KeyFrame* cur_kf, bool flag_detect_loop)
 {
+	loop_keyframes.fetch_add(1, std::memory_order_relaxed);
     //shift to base frame
     Vector3d vio_P_cur;
     Matrix3d vio_R_cur;
@@ -74,11 +78,14 @@ void PoseGraph::addKeyFrame(KeyFrame* cur_kf, bool flag_detect_loop)
     }
 	if (loop_index != -1)
 	{
-        //printf(" %d detect loop with %d \n", cur_kf->index, loop_index);
+		loop_candidates.fetch_add(1, std::memory_order_relaxed);
+		ROS_INFO("LOOP_STATS candidate current=%d previous=%d", cur_kf->index, loop_index);
         KeyFrame* old_kf = getKeyFrame(loop_index);
 
         if (cur_kf->findConnection(old_kf))
         {
+			loop_geometry_passed.fetch_add(1, std::memory_order_relaxed);
+			ROS_INFO("LOOP_STATS geometry_pass current=%d previous=%d", cur_kf->index, loop_index);
             if (earliest_loop_index > loop_index || earliest_loop_index == -1)
                 earliest_loop_index = loop_index;
 
@@ -125,6 +132,8 @@ void PoseGraph::addKeyFrame(KeyFrame* cur_kf, bool flag_detect_loop)
             m_optimize_buf.lock();
             optimize_buf.push(cur_kf->index);
             m_optimize_buf.unlock();
+			loop_constraints_added.fetch_add(1, std::memory_order_relaxed);
+			ROS_INFO("LOOP_STATS constraint_added current=%d previous=%d", cur_kf->index, loop_index);
         }
 	}
 	m_keyframelist.lock();
@@ -207,6 +216,21 @@ void PoseGraph::addKeyFrame(KeyFrame* cur_kf, bool flag_detect_loop)
 	keyframelist.push_back(cur_kf);
     publish();
 	m_keyframelist.unlock();
+}
+
+void PoseGraph::saveLoopStatistics(const std::string& path) const
+{
+	std::ofstream output(path, std::ios::out | std::ios::trunc);
+	output << "{\n"
+	       << "  \"keyframes\": " << loop_keyframes.load() << ",\n"
+	       << "  \"candidate_loops\": " << loop_candidates.load() << ",\n"
+	       << "  \"geometry_passed\": " << loop_geometry_passed.load() << ",\n"
+	       << "  \"constraints_added\": " << loop_constraints_added.load() << "\n"
+	       << "}\n";
+	output.close();
+	ROS_INFO("LOOP_STATS summary keyframes=%lu candidates=%lu geometry_passed=%lu constraints_added=%lu path=%s",
+	         loop_keyframes.load(), loop_candidates.load(), loop_geometry_passed.load(),
+	         loop_constraints_added.load(), path.c_str());
 }
 
 
@@ -393,7 +417,7 @@ void PoseGraph::addKeyFrameIntoVoc(KeyFrame* keyframe)
 
 void PoseGraph::optimize4DoF()
 {
-    while(true)
+    while(!stop_optimization.load())
     {
         int cur_index = -1;
         int first_looped_index = -1;

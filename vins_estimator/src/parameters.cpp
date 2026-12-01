@@ -24,6 +24,7 @@ int ESTIMATE_TD;
 int ROLLING_SHUTTER;
 std::string EX_CALIB_RESULT_PATH;
 std::string VINS_RESULT_PATH;
+std::string IMU_STATE_CSV_PATH;
 std::string IMU_TOPIC;
 double ROW, COL;
 double TD, TR;
@@ -52,6 +53,7 @@ double FEATURE_REPROJECTION_ERROR_MAX = 3.0;
 int FEATURE_BAD_STREAK_LIMIT = 2;
 int FEATURE_MIN_BACKEND_COUNT = 30;
 
+#ifndef VINS_STANDALONE
 template <typename T>
 T readParam(ros::NodeHandle &n, std::string name)
 {
@@ -243,6 +245,19 @@ void readParameters(ros::NodeHandle &n)
     std::ofstream fout(VINS_RESULT_PATH, std::ios::out);
     fout.close();
 
+    // Observation-only backend diagnostics. An empty path disables this output.
+    IMU_STATE_CSV_PATH = readOptionalString(fsSettings, "imu_state_csv",
+                                          OUTPUT_PATH + "/imu_states.csv");
+    if (!IMU_STATE_CSV_PATH.empty())
+    {
+        std::ofstream state_csv(IMU_STATE_CSV_PATH, std::ios::out);
+        state_csv << "timestamp_ns,image_timestamp_ns,td_input_s,td_optimized_s,segment,"
+                     "rotation_convention,q_w,q_x,q_y,q_z,ba_x,ba_y,ba_z,"
+                     "bg_x,bg_y,bg_z,g_vins_x,g_vins_y,g_vins_z,solver_usable\n";
+        if (!state_csv)
+            ROS_ERROR_STREAM("Cannot initialize IMU state CSV: " << IMU_STATE_CSV_PATH);
+    }
+
     ACC_N = fsSettings["acc_n"];
     ACC_W = fsSettings["acc_w"];
     GYR_N = fsSettings["gyr_n"];
@@ -337,3 +352,5 @@ void readParameters(ros::NodeHandle &n)
     
     fsSettings.release();
 }
+
+#endif // VINS_STANDALONE

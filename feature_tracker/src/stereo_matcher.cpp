@@ -8,6 +8,10 @@
 #include <eigen3/Eigen/Dense>
 #include <opencv2/imgproc/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 
 namespace
 {
@@ -299,3 +303,7 @@ const StereoMatchStats &StereoMatcher::stats() const
 {
     return stats_;
 }
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

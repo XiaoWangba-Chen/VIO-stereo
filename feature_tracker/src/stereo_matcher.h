@@ -10,6 +10,10 @@
 
 #include "camodocal/camera_models/Camera.h"
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 enum StereoRejectCode
 {
     STEREO_ACCEPTED = 0,
@@ -111,3 +115,7 @@ class StereoMatcher
     double previous_timestamp_ = -1.0;
     StereoMatchStats stats_;
 };
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

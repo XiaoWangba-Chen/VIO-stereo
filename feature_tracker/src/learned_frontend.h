@@ -7,6 +7,10 @@
 
 #include <opencv2/core/core.hpp>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 struct LearnedKeypoint
 {
     LearnedKeypoint() : score(0.0f) {}
@@ -54,3 +58,7 @@ std::vector<LearnedKeypoint> selectLearnedCandidates(
     int maximum_count,
     float minimum_distance,
     float minimum_score);
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

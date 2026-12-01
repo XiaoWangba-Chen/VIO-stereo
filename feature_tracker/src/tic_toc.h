@@ -4,6 +4,10 @@
 #include <cstdlib>
 #include <chrono>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 class TicToc
 {
   public:
@@ -27,3 +31,7 @@ class TicToc
   private:
     std::chrono::time_point<std::chrono::system_clock> start, end;
 };
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

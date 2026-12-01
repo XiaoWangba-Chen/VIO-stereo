@@ -6,6 +6,10 @@
 #include <opencv2/core/eigen.hpp>
 #include <stdexcept>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 std::string IMAGE_TOPIC;
 std::string IMAGE1_TOPIC;
 std::string IMU_TOPIC;
@@ -58,6 +62,7 @@ int LEARNED_BOOTSTRAP_FRAMES = 320;
 int LEARNED_SUPPLEMENT_TRIGGER_TRACKS = 75;
 Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION = Eigen::Matrix3d::Identity();
 
+#ifndef VINS_STANDALONE
 template <typename T>
 T readParam(ros::NodeHandle &n, std::string name)
 {
@@ -358,3 +363,9 @@ void readParameters(ros::NodeHandle &n)
 
 
 }
+
+#endif
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

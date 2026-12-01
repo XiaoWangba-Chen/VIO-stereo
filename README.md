@@ -349,3 +349,17 @@ python3 -m unittest tools/test_euroc_benchmark_metrics.py
 ## 许可证
 
 本仓库继承原项目的 [GPLv3](LICENCE) 许可证。
+
+## IMU bias / attitude coupling analysis
+
+Backend optimized IMU states are recorded to `output_path/imu_states.csv`. Independent Python tools align EuRoC attitudes, compute gravity projection and bias reference errors, and compare versions on shared timestamps. See [usage and reference conventions](tools/imu_bias_coupling.md).
+
+## 原生 UAV 框架接入
+
+仓库根目录新增独立 CMake 构建目标 `vins::backend`，用于不依赖 ROS 的 C++17
+双目后端。包目录下原有 catkin 入口继续保留。原生构建使用 `VINS_STANDALONE`，
+隔离 ROS 日志/时间头，支持 Ceres 2.2 Manifold API；参数由集成适配层设置。
+
+在本工作区由相邻 `ACE27-UAV` 通过 `UNAV_ACE_BUILD_VINS_MONO=ON` 装配，
+详细命令和限制见 `../ACE27-UAV/docs/integration/vins-mono.md`。该路径复用 UAV
+框架的图像前端，运行本仓库的双目初始化、右目残差、优化及边缘化后端。

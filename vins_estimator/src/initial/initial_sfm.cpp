@@ -231,7 +231,11 @@ bool GlobalSFM::construct(int frame_num, Quaterniond* q, Vector3d* T, int l,
 */
 	//full BA
 	ceres::Problem problem;
-	ceres::LocalParameterization* local_parameterization = new ceres::QuaternionParameterization();
+	#if CERES_VERSION_MAJOR > 2 || (CERES_VERSION_MAJOR == 2 && CERES_VERSION_MINOR >= 2)
+    auto* local_parameterization = new ceres::QuaternionManifold();
+#else
+    auto* local_parameterization = new ceres::QuaternionParameterization();
+#endif
 	//cout << " begin full BA " << endl;
 	for (int i = 0; i < frame_num; i++)
 	{

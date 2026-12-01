@@ -25,3 +25,16 @@ bool PoseLocalParameterization::ComputeJacobian(const double *x, double *jacobia
 
     return true;
 }
+
+#if CERES_VERSION_MAJOR > 2 || (CERES_VERSION_MAJOR == 2 && CERES_VERSION_MINOR >= 2)
+bool PoseLocalParameterization::Minus(const double *y, const double *x, double *delta) const {
+    Eigen::Map<Eigen::Vector3d> dp(delta);
+    dp = Eigen::Map<const Eigen::Vector3d>(y) - Eigen::Map<const Eigen::Vector3d>(x);
+    Eigen::Quaterniond dq = Eigen::Map<const Eigen::Quaterniond>(x + 3).conjugate() *
+                            Eigen::Map<const Eigen::Quaterniond>(y + 3);
+    if (dq.w() < 0) dq.coeffs() *= -1;
+    Eigen::Map<Eigen::Vector3d> dr(delta + 3);
+    dr = 2.0 * dq.vec() / std::max(1e-12, dq.w());
+    return true;
+}
+#endif

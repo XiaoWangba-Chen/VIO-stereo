@@ -6,6 +6,10 @@
 #include <fstream>
 #include <limits>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 namespace
 {
 const char CACHE_MAGIC[8] = {'V', 'I', 'N', 'S', 'L', 'G', '0', '1'};
@@ -168,3 +172,7 @@ std::vector<LearnedKeypoint> selectLearnedCandidates(
     return selected;
 }
 
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

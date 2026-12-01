@@ -1,5 +1,9 @@
 #include "estimator.h"
 
+#include <cstdint>
+#include <fstream>
+#include <iomanip>
+
 namespace
 {
 Matrix3d rotationFromParameter(const double *pose)
@@ -125,6 +129,8 @@ Estimator::Estimator(): f_manager{Rs}
     clearState();
 }
 
+Estimator::~Estimator() { clearState(); }
+
 void Estimator::setParameter()
 {
     for (int i = 0; i < NUM_OF_CAM; i++)
@@ -140,6 +146,7 @@ void Estimator::setParameter()
 
 void Estimator::clearState()
 {
+    ++imu_state_segment;
     for (int i = 0; i < WINDOW_SIZE + 1; i++)
     {
         Rs[i].setIdentity();
@@ -236,8 +243,10 @@ void Estimator::processIMU(double dt, const Vector3d &linear_acceleration, const
     gyr_0 = angular_velocity;
 }
 
-void Estimator::processImage(const FeatureFrameObservations &image, const std_msgs::Header &header)
+void Estimator::processImage(const FeatureFrameObservations &image, const VinsHeader &header)
 {
+    // Capture the td used to integrate this image, before optimization changes it.
+    imu_state_td_input = td;
     benchmark_timing = BenchmarkTiming();
     ROS_DEBUG("new image coming ------------------------------------------");
     ROS_DEBUG("Adding feature points %lu", image.size());
@@ -1035,13 +1044,13 @@ void Estimator::optimization()
     loss_function = new ceres::CauchyLoss(1.0);
     for (int i = 0; i < WINDOW_SIZE + 1; i++)
     {
-        ceres::LocalParameterization *local_parameterization = new PoseLocalParameterization();
+        auto *local_parameterization = new PoseLocalParameterization();
         problem.AddParameterBlock(para_Pose[i], SIZE_POSE, local_parameterization);
         problem.AddParameterBlock(para_SpeedBias[i], SIZE_SPEEDBIAS);
     }
     for (int i = 0; i < NUM_OF_CAM; i++)
     {
-        ceres::LocalParameterization *local_parameterization = new PoseLocalParameterization();
+        auto *local_parameterization = new PoseLocalParameterization();
         problem.AddParameterBlock(para_Ex_Pose[i], SIZE_POSE, local_parameterization);
         if (!ESTIMATE_EXTRINSIC)
         {
@@ -1173,7 +1182,7 @@ void Estimator::optimization()
     if(relocalization_info)
     {
         //printf("set relocalization factor! \n");
-        ceres::LocalParameterization *local_parameterization = new PoseLocalParameterization();
+        auto *local_parameterization = new PoseLocalParameterization();
         problem.AddParameterBlock(relo_Pose, SIZE_POSE, local_parameterization);
         int retrive_feature_index = 0;
         int feature_index = -1;
@@ -1309,6 +1318,7 @@ void Estimator::optimization()
     }
 
     double2vector();
+    writeOptimizedImuState();
     if (STEREO_USE_RIGHT_FACTORS)
     {
         ROS_INFO_THROTTLE(
@@ -1687,4 +1697,33 @@ void Estimator::setReloFrame(double _frame_stamp, int _frame_index, vector<Vecto
                 relo_Pose[j] = para_Pose[i][j];
         }
     }
+}
+
+void Estimator::writeOptimizedImuState() const
+{
+    if (IMU_STATE_CSV_PATH.empty())
+        return;
+    // Called immediately after double2vector(), before marginalization/slideWindow.
+    // Rs is IMU -> VINS world; ba/bg remain in the IMU sensor frame.
+    const int index = WINDOW_SIZE;
+    const std::int64_t image_ns = static_cast<std::int64_t>(Headers[index].stamp.toNSec());
+    const std::int64_t state_ns = image_ns + static_cast<std::int64_t>(
+        std::llround(imu_state_td_input * 1e9));
+    const Quaterniond q = Quaterniond(Rs[index]).normalized();
+    std::ofstream csv(IMU_STATE_CSV_PATH, std::ios::app);
+    csv << std::setprecision(17) << state_ns << ',' << image_ns << ','
+        << imu_state_td_input << ',' << td << ',' << imu_state_segment
+        << ",IMU_to_world," << q.w() << ',' << q.x() << ',' << q.y() << ',' << q.z();
+    for (int axis = 0; axis < 3; ++axis)
+        csv << ',' << Bas[index](axis);
+    for (int axis = 0; axis < 3; ++axis)
+        csv << ',' << Bgs[index](axis);
+    // VINS subtracts G in world-frame acceleration: this is the positive
+    // compensation vector, opposite to physical gravitational acceleration.
+    for (int axis = 0; axis < 3; ++axis)
+        csv << ',' << G(axis);
+    csv << ',' << (benchmark_timing.solver_usable ? 1 : 0) << '\n';
+    csv.flush();
+    if (!csv)
+        ROS_ERROR_STREAM_THROTTLE(5.0, "Cannot write IMU state CSV: " << IMU_STATE_CSV_PATH);
 }

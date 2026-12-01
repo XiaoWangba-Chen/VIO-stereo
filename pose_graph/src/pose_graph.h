@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <thread>
 #include <mutex>
 #include <opencv2/opencv.hpp>
@@ -49,6 +50,7 @@ public:
 	void savePoseGraph();
 	void loadPoseGraph();
 	void publish();
+	void saveLoopStatistics(const std::string& path) const;
 	Vector3d t_drift;
 	double yaw_drift;
 	Matrix3d r_drift;
@@ -79,6 +81,11 @@ private:
 
 	BriefDatabase db;
 	BriefVocabulary* voc;
+	std::atomic<unsigned long> loop_keyframes{0};
+	std::atomic<unsigned long> loop_candidates{0};
+	std::atomic<unsigned long> loop_geometry_passed{0};
+	std::atomic<unsigned long> loop_constraints_added{0};
+	std::atomic<bool> stop_optimization{false};
 
 	ros::Publisher pub_pg_path;
 	ros::Publisher pub_base_path;

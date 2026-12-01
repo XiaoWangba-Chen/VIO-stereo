@@ -2,6 +2,10 @@
 
 #include <set>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 int FeatureTracker::n_id = 0;
 
 bool inBorder(const cv::Point2f &pt)
@@ -592,3 +596,7 @@ void FeatureTracker::undistortedPoints()
     }
     prev_un_pts_map = cur_un_pts_map;
 }
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

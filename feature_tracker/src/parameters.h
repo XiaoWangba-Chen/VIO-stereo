@@ -1,7 +1,15 @@
 #pragma once
+#ifndef VINS_STANDALONE
 #include <ros/ros.h>
+#else
+#include "platform.h"
+#endif
 #include <opencv2/highgui/highgui.hpp>
 #include <eigen3/Eigen/Dense>
+
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
 
 extern int ROW;
 extern int COL;
@@ -58,4 +66,9 @@ extern int LEARNED_BOOTSTRAP_FRAMES;
 extern int LEARNED_SUPPLEMENT_TRIGGER_TRACKS;
 extern Eigen::Matrix3d LEFT_CAMERA_TO_IMU_ROTATION;
 
+#ifndef VINS_STANDALONE
 void readParameters(ros::NodeHandle &n);
+#endif
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

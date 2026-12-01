@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <opencv2/imgproc/imgproc.hpp>
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 
 namespace
 {
@@ -110,3 +114,7 @@ bool shouldFullStereoRefresh(const std::deque<std::map<int, cv::Point2f>> &histo
     }
     return count < minimum_tracks || count == 0 || sum / count >= parallax_threshold_px;
 }
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

@@ -9,8 +9,7 @@
 #include "initial/initial_alignment.h"
 #include "initial/initial_ex_rotation.h"
 #include "initial/stereo_metric_init.h"
-#include <std_msgs/Header.h>
-#include <std_msgs/Float32.h>
+#include "platform.h"
 
 #include <ceres/ceres.h>
 #include "factor/imu_factor.h"
@@ -48,12 +47,15 @@ class Estimator
     };
 
     Estimator();
+    ~Estimator();
+    Estimator(const Estimator &) = delete;
+    Estimator &operator=(const Estimator &) = delete;
 
     void setParameter();
 
     // interface
     void processIMU(double t, const Vector3d &linear_acceleration, const Vector3d &angular_velocity);
-    void processImage(const FeatureFrameObservations &image, const std_msgs::Header &header);
+    void processImage(const FeatureFrameObservations &image, const VinsHeader &header);
     void setReloFrame(double _frame_stamp, int _frame_index, vector<Vector3d> &_match_points, Vector3d _relo_t, Matrix3d _relo_r);
 
     // internal
@@ -67,6 +69,11 @@ class Estimator
     void slideWindowNew();
     void slideWindowOld();
     void optimization();
+    void writeOptimizedImuState() const;
+
+    // Diagnostic metadata only; never used by the estimator or solver.
+    double imu_state_td_input = 0.0;
+    unsigned long imu_state_segment = 0;
     void vector2double();
     void double2vector();
     bool failureDetection();
@@ -102,9 +109,9 @@ class Estimator
 
     Matrix3d back_R0, last_R, last_R0;
     Vector3d back_P0, last_P, last_P0;
-    std_msgs::Header Headers[(WINDOW_SIZE + 1)];
+    VinsHeader Headers[(WINDOW_SIZE + 1)];
 
-    IntegrationBase *pre_integrations[(WINDOW_SIZE + 1)];
+    IntegrationBase *pre_integrations[(WINDOW_SIZE + 1)]{};
     Vector3d acc_0, gyr_0;
 
     vector<double> dt_buf[(WINDOW_SIZE + 1)];
@@ -139,11 +146,11 @@ class Estimator
 
     int loop_window_index;
 
-    MarginalizationInfo *last_marginalization_info;
+    MarginalizationInfo *last_marginalization_info{nullptr};
     vector<double *> last_marginalization_parameter_blocks;
 
     map<double, ImageFrame> all_image_frame;
-    IntegrationBase *tmp_pre_integration;
+    IntegrationBase *tmp_pre_integration{nullptr};
 
     //relocalization variable
     bool relocalization_info;

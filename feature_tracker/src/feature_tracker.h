@@ -18,6 +18,10 @@
 #include "learned_frontend.h"
 #include "tic_toc.h"
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 using namespace std;
 using namespace camodocal;
 using namespace Eigen;
@@ -92,3 +96,7 @@ class FeatureTracker
 
     static int n_id;
 };
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

@@ -1,7 +1,6 @@
 #pragma once
 
-#include <ros/ros.h>
-#include <ros/console.h>
+#include "platform.h"
 #include <cstdlib>
 #include <pthread.h>
 #include <ceres/ceres.h>
@@ -10,7 +9,11 @@
 #include "../utility/utility.h"
 #include "../utility/tic_toc.h"
 
+#ifdef VINS_STANDALONE
+const int NUM_THREADS = 1;
+#else
 const int NUM_THREADS = 4;
+#endif
 
 struct ResidualBlockInfo
 {

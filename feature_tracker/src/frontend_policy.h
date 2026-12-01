@@ -7,6 +7,10 @@
 #include <eigen3/Eigen/Dense>
 #include <opencv2/core/core.hpp>
 
+#ifdef VINS_STANDALONE
+namespace vins_frontend {
+#endif
+
 struct GyroSample
 {
     double timestamp;
@@ -37,3 +41,7 @@ bool shouldFullStereoRefresh(const std::deque<std::map<int, cv::Point2f>> &histo
                              const std::map<int, cv::Point2f> &current,
                              double focal_length, double parallax_threshold_px,
                              int minimum_tracks = 20);
+
+#ifdef VINS_STANDALONE
+} // namespace vins_frontend
+#endif

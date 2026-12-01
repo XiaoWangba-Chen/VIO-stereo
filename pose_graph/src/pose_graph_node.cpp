@@ -479,6 +479,7 @@ int main(int argc, char **argv)
     std::string IMAGE_TOPIC;
     fsSettings["image_topic"] >> IMAGE_TOPIC;
     int LOAD_PREVIOUS_POSE_GRAPH;
+    std::string loop_statistics_path;
     if (LOOP_CLOSURE)
     {
         ROW = fsSettings["image_height"];
@@ -494,6 +495,7 @@ int main(int argc, char **argv)
 
         fsSettings["pose_graph_save_path"] >> POSE_GRAPH_SAVE_PATH;
         fsSettings["output_path"] >> VINS_RESULT_PATH;
+        loop_statistics_path = VINS_RESULT_PATH + "/loop_statistics.json";
         fsSettings["save_image"] >> DEBUG_IMAGE;
 
         // create folder if not exists
@@ -548,6 +550,9 @@ int main(int argc, char **argv)
 
 
     ros::spin();
+
+    if (LOOP_CLOSURE && !loop_statistics_path.empty())
+        posegraph.saveLoopStatistics(loop_statistics_path);
 
     return 0;
 }
